@@ -165,4 +165,56 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Find Best Moments'), findsOneWidget);
   });
+
+  testWidgets('All dates shows on the calendar chip, not as its own chip', (
+    tester,
+  ) async {
+    final folder = FolderSelection(
+      uri: 'media:camera',
+      name: 'Camera',
+      albumId: 'camera',
+      count: 1,
+    );
+    Future<void> show(FolderDateRange range) async {
+      // A fresh tree each time: the page keeps its chosen range in its State,
+      // so reusing the old one would ignore the new initial range.
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ScanConfigurationPage(
+            title: 'Best Moments',
+            description: 'Find the photos worth sharing.',
+            isVideo: false,
+            initialDateRange: range,
+            initialCustomRange: null,
+            onDateRangeSelected: (range) async => null,
+            initialPhotoFolder: folder,
+            initialVideoAlbum: null,
+            browsePhotoFolder: () async => folder,
+            browseVideoAlbum: () async => null,
+            loadPhotoGallery: (_) async => <Uint8List?>[null],
+            loadVideoGallery: (_) async => const <VideoPreview>[],
+            scanEnabled: true,
+            scanLabel: 'Find Best Moments',
+            onSettings: () {},
+            onPrivacy: () {},
+            onScan: () async => false,
+            onCancelScan: () {},
+            scanProgressRevision: ValueNotifier(0),
+            scanProgressBuilder: () => const Text('Analyzing photos…'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(FolderDateRange.week);
+    expect(find.text('All'), findsNothing);
+    expect(find.text('Custom dates'), findsOneWidget);
+
+    await show(FolderDateRange.currentFolder);
+    expect(find.text('All dates'), findsOneWidget);
+    expect(find.text('Custom dates'), findsNothing);
+    expect(find.textContaining('newest 500 photos'), findsOneWidget);
+  });
 }

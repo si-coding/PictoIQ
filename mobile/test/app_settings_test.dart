@@ -201,4 +201,25 @@ void main() {
     );
     expect(chosen.contentFilter, ContentFilter.everything);
   });
+
+  test('quick saves are written in order and the last one wins', () async {
+    final saves = [
+      for (final level in [MatchLevel.strict, MatchLevel.loose, MatchLevel.balanced, MatchLevel.strict])
+        store.save(AppSettings(matchLevel: level)),
+    ];
+    await Future.wait(saves);
+    expect((await store.load()).matchLevel, MatchLevel.strict);
+  });
+
+  test('a damaged settings file is set aside and defaults are used', () async {
+    final file = File('${directory.path}/pictoiq_settings.json');
+    await file.writeAsString('{ not json');
+    final loaded = await store.load();
+    expect(loaded, const AppSettings());
+    expect(await file.exists(), isFalse);
+    expect(await File('${file.path}.damaged').exists(), isTrue);
+    // The next save starts clean.
+    await store.save(const AppSettings(matchLevel: MatchLevel.loose));
+    expect((await store.load()).matchLevel, MatchLevel.loose);
+  });
 }

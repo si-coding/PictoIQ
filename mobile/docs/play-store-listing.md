@@ -15,13 +15,13 @@ Collect memories, not clutter. PictoIQ looks through an album you choose, finds 
 - Best moments: finds the best shots of the same moment or event, picked for quality and variety (not three near-identical shots), every best moment needs a clearly visible, in-focus person, so scenery and photos where nobody can be seen clearly are not shown. Photos where a person is out of focus, or where the focus landed on something else, are not chosen. Choose how long a moment lasts, how many photos to show and whether smiles or candid shots count more.
 - Best shots: keeps the best of similar clicks and explains the pick. Faces in focus, open eyes and smiles count most, then sharpness, exposure and resolution.
 - One set of filters for Best shots and Exact photos: include people, scenery or both (Best moments always needs a clearly visible person), and decide what happens with documents and screenshots.
-- Share and reels: pick up to 9 best shots or moments, preview them, remove any you do not want to send and put them in the order you like. Share to WhatsApp, Instagram or Facebook, or turn them into a short vertical reel with a title and your own music, built on your phone.
+- Share and reels: pick up to 9 best shots or moments, preview them in the same order as the results, remove any you do not want to send and change the order if you like. Share to WhatsApp, Instagram or Facebook, or turn them into a short vertical reel with a title and your own music, built on your phone.
 - Review before sharing: see every photo on a preview screen first, remove any you do not want to send, and choose the order.
 - Favourites are protected: photos you starred in your gallery are never suggested for clean-up.
 - "Why is this here?": tap the info button on a photo to see how PictoIQ judged it.
 - Exact photos: finds identical photo copies and keeps the oldest.
 - Gallery cleanup (clutter): finds screenshots, documents, slides and objects, blank or dark, unclear people photos, blurry and tiny photos so you can clear them out in one go.
-- Scans look at up to 500 photos at a time (the newest in your chosen album and dates). The home screen shows how much storage is free.
+- Scans look at up to 500 photos at a time (the newest in your chosen album and dates, or All dates). The home screen shows how much storage is free.
 - Private by design: your photos are analysed on your phone and never uploaded. Nothing is shared until you review it on the preview screen, where you can remove any photo. No account. No ads.
 
 Do not promise that sensitive or illegal pictures are found: the app has no automatic sensitive-picture check; you review what is shared on the preview screen. In Best shots, Exact photos and Gallery cleanup, photos are deleted only after you confirm, and deleted photos cannot be restored by the app, so check the list before you confirm.

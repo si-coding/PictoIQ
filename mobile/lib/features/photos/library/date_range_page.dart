@@ -1,8 +1,19 @@
 import 'package:flutter/material.dart';
 
 import 'package:pictoiq_mobile/core/config/app_colors.dart';
+import 'package:pictoiq_mobile/core/config/app_limits.dart';
 
-/// Picks a from and to date. "Apply" (with a tick) is at the left of the top bar and
+/// What the date page returns: either a from and to range, or "all dates"
+/// (no date limit).
+class DateRangeChoice {
+  const DateRangeChoice.range(DateTimeRange this.range) : isAll = false;
+  const DateRangeChoice.all() : range = null, isAll = true;
+
+  final DateTimeRange? range;
+  final bool isAll;
+}
+
+/// Picks a from and to date, or "All dates". "Apply" (with a tick) is at the left of the top bar and
 /// the close button at the right. Tap a day to start, tap another to finish;
 /// tap again to start over.
 class DateRangePage extends StatefulWidget {
@@ -174,7 +185,9 @@ class _DateRangePageState extends State<DateRangePage> {
           child: FilledButton.icon(
             onPressed: ready
                 ? () => Navigator.of(context).pop(
-                    DateTimeRange(start: _start!, end: _end ?? _start!),
+                    DateRangeChoice.range(
+                      DateTimeRange(start: _start!, end: _end ?? _start!),
+                    ),
                   )
                 : null,
             style: FilledButton.styleFrom(
@@ -210,6 +223,19 @@ class _DateRangePageState extends State<DateRangePage> {
                 Text('From ${_label(_start)}'),
                 Text('To ${_label(_end ?? _start)}'),
               ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: OutlinedButton.icon(
+              onPressed: () =>
+                  Navigator.of(context).pop(const DateRangeChoice.all()),
+              icon: const Icon(Icons.all_inclusive, size: 18),
+              label: Text(
+                'All dates (newest ${AppLimits.scanMaxPhotos} photos)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ),
           const Divider(height: 1),

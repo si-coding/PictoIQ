@@ -16,14 +16,20 @@ import java.io.FileOutputStream
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : FlutterActivity() {
     private val reelExecutor = Executors.newSingleThreadExecutor()
     private var pendingAudioPicker: MethodChannel.Result? = null
     @Volatile
     private var reelProgressSink: EventChannel.EventSink? = null
-    @Volatile
-    private var cancelReelRequested = false
+    // Copying a chosen audio file can take a while, so it must not run on the
+    // main thread (the app would stop responding).
+    private val audioExecutor = Executors.newSingleThreadExecutor()
+    // Each reel gets its own cancel flag, so a late cancel for an earlier reel
+    // cannot stop the next one.
+    private val activeReelCancel = AtomicReference<AtomicBoolean?>(null)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -66,7 +72,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "cancelBestMomentsReel" -> {
-                    cancelReelRequested = true
+                    activeReelCancel.get()?.set(true)
                     result.success(null)
                 }
                 "createBestMomentsReel" -> createBestMomentsReel(call, result)
@@ -119,7 +125,8 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        cancelReelRequested = false
+        val cancelFlag = AtomicBoolean(false)
+        activeReelCancel.set(cancelFlag)
         reportReelProgress(0.0)
         reelExecutor.execute {
             try {
@@ -131,8 +138,11 @@ class MainActivity : FlutterActivity() {
                     transitionMillis,
                     title,
                     titleStyle,
-                    shouldCancel = { cancelReelRequested },
+                    shouldCancel = { cancelFlag.get() },
                 ) { progress -> reportReelProgress(progress) }
+                // The audio copy is only removed once the reel exists, so a failed
+                // attempt can be retried with the same audio.
+                deletePickedAudio(audioPath)
                 Handler(Looper.getMainLooper()).post {
                     reelProgressSink?.success(1.0)
                     result.success(path)
@@ -154,7 +164,7 @@ class MainActivity : FlutterActivity() {
                     )
                 }
             } finally {
-                deletePickedAudio(audioPath)
+                activeReelCancel.compareAndSet(cancelFlag, null)
             }
         }
     }
@@ -192,26 +202,56 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val copiedFile = File(cacheDir, "pictoiq_reel_audio_${System.nanoTime()}")
-        try {
-            val source = contentResolver.openInputStream(data.data!!)
-                ?: throw IllegalStateException("The selected audio file could not be opened.")
-            source.use { input ->
-                FileOutputStream(copiedFile).use { output -> input.copyTo(output) }
+        val uri = data.data!!
+        // Copy on a background thread and answer on the main thread.
+        audioExecutor.execute {
+            val copiedFile = File(cacheDir, "pictoiq_reel_audio_${System.nanoTime()}")
+            try {
+                val source = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("The selected audio file could not be opened.")
+                var copied = 0L
+                source.use { input ->
+                    FileOutputStream(copiedFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            copied += read
+                            if (copied > MAX_AUDIO_BYTES) {
+                                throw AudioTooLargeException()
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                Handler(Looper.getMainLooper()).post { pending?.success(copiedFile.absolutePath) }
+            } catch (error: AudioTooLargeException) {
+                copiedFile.delete()
+                Handler(Looper.getMainLooper()).post {
+                    pending?.error(
+                        "audio_too_large",
+                        "That audio file is larger than 50 MB.",
+                        null,
+                    )
+                }
+            } catch (error: Exception) {
+                copiedFile.delete()
+                Handler(Looper.getMainLooper()).post {
+                    pending?.error("audio_file_unavailable", error.message, null)
+                }
             }
-            pending?.success(copiedFile.absolutePath)
-        } catch (error: Exception) {
-            copiedFile.delete()
-            pending?.error("audio_file_unavailable", error.message, null)
         }
     }
 
+    private class AudioTooLargeException : Exception()
+
     override fun onDestroy() {
         // Stop an encode that is still running; nobody is waiting for it.
-        cancelReelRequested = true
+        activeReelCancel.get()?.set(true)
         reelProgressSink = null
         pendingAudioPicker?.error("activity_closed", "The audio picker was closed.", null)
         pendingAudioPicker = null
+        audioExecutor.shutdown()
         reelExecutor.shutdown()
         try {
             if (!reelExecutor.awaitTermination(1, TimeUnit.SECONDS)) {
@@ -226,5 +266,6 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val AUDIO_PICK_REQUEST = 7124
+        const val MAX_AUDIO_BYTES = 50L * 1024 * 1024
     }
 }

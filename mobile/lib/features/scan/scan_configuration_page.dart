@@ -6,7 +6,7 @@ import 'package:pictoiq_mobile/shared/app_back_button.dart';
 import 'package:pictoiq_mobile/features/photos/duplicates/folder_duplicate_scanner.dart';
 import 'package:pictoiq_mobile/features/videos/duplicates/video_duplicates.dart';
 import 'package:pictoiq_mobile/core/config/app_colors.dart';
-import 'package:pictoiq_mobile/core/config/feature_flags.dart';
+import 'package:pictoiq_mobile/core/config/app_limits.dart';
 
 const _ink = AppColors.ink;
 const _green = AppColors.primary;
@@ -46,7 +46,11 @@ class ScanConfigurationPage extends StatefulWidget {
   final bool isVideo;
   final FolderDateRange initialDateRange;
   final DateTimeRange? initialCustomRange;
-  final Future<DateTimeRange?> Function(FolderDateRange range)
+  /// Applies a choice and returns what ended up selected (the calendar can
+  /// turn "Custom dates" into "All dates"), or null if it was cancelled.
+  final Future<({FolderDateRange range, DateTimeRange? custom})?> Function(
+    FolderDateRange range,
+  )
   onDateRangeSelected;
   final FolderSelection? initialPhotoFolder;
   final VideoAlbum? initialVideoAlbum;
@@ -106,11 +110,11 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
   }
 
   Future<void> _selectDateRange(FolderDateRange range) async {
-    final custom = await widget.onDateRangeSelected(range);
-    if (!mounted || (range == FolderDateRange.custom && custom == null)) return;
+    final picked = await widget.onDateRangeSelected(range);
+    if (!mounted || picked == null) return;
     setState(() {
-      _dateRange = range;
-      if (range == FolderDateRange.custom) _customRange = custom;
+      _dateRange = picked.range;
+      if (picked.range == FolderDateRange.custom) _customRange = picked.custom;
     });
   }
 
@@ -282,15 +286,14 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
       FolderDateRange.today: 'Today',
       FolderDateRange.week: '7 days',
       FolderDateRange.month: '30 days',
-      FolderDateRange.currentFolder: 'All',
+      // "All dates" is chosen on the calendar screen, so it shows here as
+      // the selected state of the calendar chip.
       FolderDateRange.custom: 'Custom dates',
     };
-    // "All" (no date limit) is a developer option: PICTOIQ_ALL_DATES.
-    final ranges = [
+    const ranges = [
       FolderDateRange.today,
       FolderDateRange.week,
       FolderDateRange.month,
-      if (FeatureFlags.current.allDatesEnabled) FolderDateRange.currentFolder,
       FolderDateRange.custom,
     ];
     return Column(
@@ -317,6 +320,26 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
               ),
           ],
         ),
+        if (_dateRange == FolderDateRange.currentFolder)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.all_inclusive,
+                  size: 15,
+                  color: Color(0xFF687064),
+                ),
+                SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    'All dates: the newest ${AppLimits.scanMaxPhotos} photos in the album are scanned.',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF687064)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (_dateRange == FolderDateRange.custom && _customRange != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -343,7 +366,11 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
   }
 
   Widget _dateChip(FolderDateRange range, String label) {
-    final selected = range == _dateRange;
+    // "All dates" (picked on the calendar) lights up the calendar chip.
+    final allDates = _dateRange == FolderDateRange.currentFolder;
+    final selected =
+        range == _dateRange || (range == FolderDateRange.custom && allDates);
+    if (range == FolderDateRange.custom && allDates) label = 'All dates';
     return Material(
       color: selected ? _green : const Color(0xFFF0F1EC),
       borderRadius: BorderRadius.circular(20),

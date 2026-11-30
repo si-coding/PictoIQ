@@ -440,12 +440,28 @@ class SettingsStore {
       return AppSettings.fromJson(decoded);
     } catch (error) {
       debugPrint('Settings unavailable: ${error.runtimeType}');
+      // A damaged settings file would fail again on every start, so set it
+      // aside and start from the defaults.
+      try {
+        final file = await _file();
+        if (await file.exists()) await file.rename('${file.path}.damaged');
+      } catch (_) {}
       return const AppSettings();
     }
   }
 
+  Future<void> _saveQueue = Future<void>.value();
+
+  /// Saves one after another, so quick changes cannot write to the temporary
+  /// file at the same time and an older save cannot finish last and win.
+  Future<void> save(AppSettings settings) {
+    final run = _saveQueue.then((_) => _write(settings));
+    _saveQueue = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
   /// Writes to a temporary file first so a crash cannot leave half a file.
-  Future<void> save(AppSettings settings) async {
+  Future<void> _write(AppSettings settings) async {
     final file = await _file();
     await file.parent.create(recursive: true);
     final temporary = File('${file.path}.tmp');

@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:photo_manager/photo_manager.dart' show PhotoManager;
 import 'package:share_plus/share_plus.dart';
 
+import 'package:pictoiq_mobile/shared/share_order.dart';
 import 'package:pictoiq_mobile/shared/app_menu_button.dart';
 import 'package:pictoiq_mobile/core/config/app_colors.dart';
 import 'package:pictoiq_mobile/core/config/app_info.dart';
@@ -459,6 +460,10 @@ class _LibraryPageState extends State<LibraryPage> {
   /// the Scanned files screen can use the same numbers.
   Map<String, String> _shownGroupLabels = const {};
 
+  /// Where each group card is on the results screen (0 is the first card), so
+  /// Share and Create reel use the same order.
+  Map<String, int> _shownGroupOrder = const {};
+
   /// What the people in a best-shots group look like, from the usual number of
   /// faces: "Solo", "Pair", "Trio" or "Family or group". Null when unknown.
   String? _peopleKind(FolderDuplicateGroup group) {
@@ -627,7 +632,11 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       await _settingsStore.save(settings);
     } catch (_) {
-      if (mounted) _showMessage('PictoIQ could not save that setting.');
+      if (mounted) {
+        _showMessage(
+          'PictoIQ could not save that setting. Check that the phone has free storage, then try again.',
+        );
+      }
     }
   }
 
@@ -691,20 +700,24 @@ class _LibraryPageState extends State<LibraryPage> {
 
   /// The photos kept in each group (one per best shot, two per best moment),
   /// newest group first, ready to share.
+  /// The photos to share or put in a reel, in exactly the order the results
+  /// screen shows them: group by group as the cards appear (newest event
+  /// first), and inside a group in the order its photos are shown.
   List<FolderScanPhoto> _picksToShare(Iterable<FolderDuplicateGroup> groups) {
     final picks = <FolderScanPhoto>[];
-    final lone = <FolderScanPhoto>[];
-    for (final group in groups) {
+    for (final group in inShownOrder(
+      groups,
+      (group) => group.id,
+      _shownGroupOrder,
+    )) {
       final decision = _decisionFor(group, bestShots: true);
       if (!decision.hasDecision) continue;
-      for (final photo in group.photos) {
-        if (decision.keepIds.contains(photo.uri)) {
-          (group.photos.length > 1 ? picks : lone).add(photo);
-        }
+      final shown = _moments ? _momentPair(group) : group.bestFirst;
+      for (final photo in shown) {
+        if (decision.keepIds.contains(photo.uri)) picks.add(photo);
       }
     }
-    // Photos that were compared with others come first; lone photos follow.
-    return [...picks, ...lone];
+    return picks;
   }
 
   /// Checks [photos] before they are shared or put in a reel. Photos marked
@@ -1121,7 +1134,8 @@ class _LibraryPageState extends State<LibraryPage> {
       if (!mounted || !_scanActive) {
         timer.cancel();
       } else {
-        setState(() {});
+        // Only the progress widgets listen to this, so the rest of the page
+        // (and every result card) is not rebuilt each second.
         _scanProgressRevision.value++;
       }
     });
@@ -1160,7 +1174,7 @@ class _LibraryPageState extends State<LibraryPage> {
       debugPrint('Video scan failed: ${error.runtimeType}');
       if (mounted) {
         _showMessage(
-          'PictoIQ could not scan those videos. Try again or choose another album.',
+          'PictoIQ could not scan those videos. Try again or choose another album. If it keeps happening, check that PictoIQ is allowed to see your videos in the phone settings.',
         );
       }
     } finally {
@@ -1483,7 +1497,8 @@ class _LibraryPageState extends State<LibraryPage> {
       if (!mounted || !_scanActive) {
         timer.cancel();
       } else {
-        setState(() {});
+        // Only the progress widgets listen to this, so the rest of the page
+        // (and every result card) is not rebuilt each second.
         _scanProgressRevision.value++;
       }
     });
@@ -1646,7 +1661,7 @@ class _LibraryPageState extends State<LibraryPage> {
       if (mounted) {
         setState(() {
           final message =
-              'PictoIQ could not scan that folder. Choose another folder and try again.';
+              'PictoIQ could not scan that folder. Try again, or choose another folder. If it keeps happening, check that PictoIQ is allowed to see your photos in the phone settings.';
           if (bestShots) {
             _bestShotsError = message;
           } else {
@@ -1974,7 +1989,7 @@ class _LibraryPageState extends State<LibraryPage> {
       _showMessage(
         failedDeletes == 0
             ? 'Freed about ${_formatBytes(freedBytes)}; kept ${_keptSummary(keepers)}.'
-            : 'Freed about ${_formatBytes(freedBytes)}. $failedDeletes copies could not be deleted.',
+            : 'Freed about ${_formatBytes(freedBytes)}. $failedDeletes copies could not be deleted. They may already be gone, or Android did not allow it. Scan again to refresh the list.',
       );
     }
   }
@@ -2103,7 +2118,7 @@ class _LibraryPageState extends State<LibraryPage> {
       _showMessage(
         failedDeletes == 0
             ? 'Freed about ${_formatBytes(freedBytes)}; kept ${_keptSummary(keepers)}.'
-            : 'Freed about ${_formatBytes(freedBytes)}. $failedDeletes photos could not be deleted.',
+            : 'Freed about ${_formatBytes(freedBytes)}. $failedDeletes photos could not be deleted. They may already be gone, or Android did not allow it. Scan again to refresh the list.',
       );
     }
   }
@@ -2324,7 +2339,7 @@ class _LibraryPageState extends State<LibraryPage> {
       _showMessage(
         failedDeletes == 0
             ? 'Freed about ${_formatBytes(freedBytes)}.'
-            : 'Freed ${_formatBytes(freedBytes)}. $failedDeletes photos could not be deleted.',
+            : 'Freed ${_formatBytes(freedBytes)}. $failedDeletes photos could not be deleted. They may already be gone, or Android did not allow it. Scan again to refresh the list.',
       );
     }
   }
@@ -2362,11 +2377,17 @@ class _LibraryPageState extends State<LibraryPage> {
 
   /// Chooses the photo date range; "Custom range" asks for the from and to
   /// dates first and is only selected once both are picked.
-  Future<DateTimeRange?> _selectDateRange(FolderDateRange range) async {
+  /// Applies a date range choice and returns what ended up selected, or null
+  /// when the person closed the calendar without choosing. "All dates" is
+  /// picked on the calendar screen and comes back as
+  /// [FolderDateRange.currentFolder].
+  Future<({FolderDateRange range, DateTimeRange? custom})?> _selectDateRange(
+    FolderDateRange range,
+  ) async {
     var customRange = _customRange;
     if (range == FolderDateRange.custom) {
       final now = DateTime.now();
-      final picked = await Navigator.of(context).push<DateTimeRange>(
+      final picked = await Navigator.of(context).push<DateRangeChoice>(
         MaterialPageRoute(
           fullscreenDialog: true,
           builder: (_) => DateRangePage(
@@ -2377,7 +2398,11 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
       );
       if (picked == null || !mounted) return null;
-      customRange = picked;
+      if (picked.isAll) {
+        range = FolderDateRange.currentFolder;
+      } else {
+        customRange = picked.range;
+      }
     }
     setState(() {
       _folderDateRange = range;
@@ -2387,7 +2412,7 @@ class _LibraryPageState extends State<LibraryPage> {
       _folderScanError = null;
       _bestShotsError = null;
     });
-    return customRange;
+    return (range: range, custom: customRange);
   }
 
   /// Two bars: step 1 finds the photos (slides until the folder is listed,
@@ -2897,7 +2922,10 @@ class _LibraryPageState extends State<LibraryPage> {
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _scanProgressButton(),
+                      ValueListenableBuilder<int>(
+                        valueListenable: _scanProgressRevision,
+                        builder: (context, _, _) => _scanProgressButton(),
+                      ),
                       Padding(
                         key: _scanCancelKey,
                         padding: const EdgeInsets.only(top: 4),
@@ -4435,6 +4463,9 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     // The Scanned files screen shows the same numbers as these cards.
     _shownGroupLabels = labels;
+    _shownGroupOrder = {
+      for (final entry in names.keys.indexed) entry.$2: entry.$1,
+    };
     return [
       if (order.isNotEmpty) hint,
       for (final key in order) ...[
@@ -5758,7 +5789,7 @@ class _LibraryPageState extends State<LibraryPage> {
       _showMessage(
         failedDeletes == 0
             ? 'Freed about ${_formatBytes(freedBytes)} from ${groups.length} reviewed group${groups.length == 1 ? '' : 's'}.'
-            : 'Freed about ${_formatBytes(freedBytes)}. $failedDeletes photos could not be deleted.',
+            : 'Freed about ${_formatBytes(freedBytes)}. $failedDeletes photos could not be deleted. They may already be gone, or Android did not allow it. Scan again to refresh the list.',
       );
     }
   }

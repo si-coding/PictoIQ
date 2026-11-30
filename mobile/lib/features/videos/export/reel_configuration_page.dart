@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:pictoiq_mobile/core/video/reel_error_message.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -138,7 +139,7 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
       debugPrint('Reel audio selection failed: $error');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not select an audio file.')),
+          SnackBar(content: Text(audioPickErrorMessage(error))),
         );
       }
     } finally {
@@ -191,28 +192,28 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
       _progress = 0;
     });
 
+    // The chosen audio is kept when the reel fails or is cancelled, so the
+    // person can try again without choosing the file again.
+    var keepAudio = true;
     try {
       await widget.onCreate(configuration);
+      keepAudio = false;
     } catch (error, stack) {
       if (error is ReelCreationCancelledException) return;
       debugPrint('Photo reel creation failed: $error\n$stack');
       if (mounted) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('Could not create the reel. Please try again.'),
-            ),
-          );
+          ..showSnackBar(SnackBar(content: Text(reelErrorMessage(error))));
       }
     } finally {
       final audioPath = _audioPath;
-      if (audioPath != null) {
+      if (!keepAudio && audioPath != null) {
         await _discardAudio(audioPath);
       }
       if (mounted) {
         setState(() {
-          _audioPath = null;
+          if (!keepAudio) _audioPath = null;
           _creating = false;
           _cancelling = false;
           _progress = 0;
