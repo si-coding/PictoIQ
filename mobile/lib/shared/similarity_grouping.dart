@@ -486,6 +486,8 @@ class SimilarityThresholds {
     this.attachRelax = 1.0,
     this.peopleHistDistance = 0,
     this.requireSamePeople = false,
+    this.sceneOverridesClothing = false,
+    this.partitionSamePeople = false,
   });
 
   /// Groups photos by what is in them, ignoring when they were taken or
@@ -544,6 +546,8 @@ class SimilarityThresholds {
         maxLinkGapMs: windowMs,
         splitComposition: splitByPeople && splitComposition,
         maxPlaceMeters: placeMeters,
+        partitionSamePeople: splitByPeople,
+        sceneOverridesClothing: splitByPeople,
       );
 
   factory SimilarityThresholds.forLevel(
@@ -615,6 +619,7 @@ class SimilarityThresholds {
         mediumLayoutDistance: 0.09,
         maxFaceCountDifference: faces,
         requireSamePeople: splitByPeople && samePeople,
+        sceneOverridesClothing: splitByPeople,
         maxSubjectDistance: subject,
         splitComposition: splitByPeople,
         peopleHistDistance: 0.12,
@@ -634,6 +639,7 @@ class SimilarityThresholds {
         mediumDistance: 20,
         maxFaceCountDifference: faces,
         requireSamePeople: splitByPeople && samePeople,
+        sceneOverridesClothing: splitByPeople,
         maxSubjectDistance: subject,
         splitComposition: splitByPeople,
         // Require stronger clothing and scene colour agreement before using
@@ -657,6 +663,7 @@ class SimilarityThresholds {
         mediumLayoutDistance: 0.16,
         maxFaceCountDifference: faces,
         requireSamePeople: splitByPeople && samePeople,
+        sceneOverridesClothing: splitByPeople,
         maxSubjectDistance: subject,
         splitComposition: splitByPeople,
         peopleHistDistance: 0.24,
@@ -718,6 +725,33 @@ class SimilarityThresholds {
   /// one person, a couple, a group) never link, so a portrait and a family
   /// photo at the same place are different moments.
   final bool splitComposition;
+
+  /// Whether two photos of the same number of people that are nearly the same
+  /// frame (same backdrop and layout) may link when exactly one person's
+  /// clothing does not match, because people move, turn or are half hidden
+  /// between shots. Needs three or more people in Best moments and in Best
+  /// shots with "same people only"; used by Best shots and Best moments.
+  final bool sceneOverridesClothing;
+
+  /// Best shots with "same people only": the plain clothing test of the first
+  /// builds. No relaxed limit for small faces, no "one match is enough" for a
+  /// partly read crowd, and a miss is allowed only from four people up. Photos
+  /// are kept together only when the same people are in them. Best moments
+  /// (which sets [partitionSamePeople]) keeps its own, looser test.
+  bool get strictPeople => requireSamePeople && !partitionSamePeople;
+
+  /// Up to this many people two photos must show the same number of people:
+  /// Best shots "Same people only" up to four, Best moments up to three (a
+  /// pair is never grouped with a trio; a tighter crop of four people may
+  /// still lose one). Zero for Best shots without "Same people only".
+  int get exactFacesUpTo => strictPeople ? 4 : (partitionSamePeople ? 3 : 0);
+
+  /// Best moments: instead of splitting loose chains by how many links a photo
+  /// has, every pair of photos in a moment must itself be the same people
+  /// (alike, or compatible in number of faces and clothing), so a chain of
+  /// look-alikes cannot join different people and two photos that match each
+  /// other are not parted by a third.
+  final bool partitionSamePeople;
 
   /// Content mode, people first: two photos whose people match (same kind of
   /// people count, everyone in the clothes of someone in the other photo) also
@@ -935,7 +969,46 @@ class SimilarityCandidate {
     this.documentDetail,
     this.latitude,
     this.longitude,
+    this.largestFaceArea,
+    this.mainFaceCount,
+    this.mainPeople,
   });
+
+  /// How many of the faces are the main people (not far in the distance and
+  /// not slivers cut by the edge), or null when not measured. Best moments
+  /// groups by this count instead of [faceCount]; Best shots ignores it.
+  final int? mainFaceCount;
+
+  /// Clothing colours of those main people, or null. See [mainFaceCount].
+  final List<List<double>>? mainPeople;
+
+  /// The same photo seen as Best moments sees it: only the main people count
+  /// for the number of faces and for clothing. Returns this when the main
+  /// people were not measured, and after the switch the extra fields are null,
+  /// so applying it twice changes nothing more.
+  SimilarityCandidate asMainPeople() {
+    if (mainFaceCount == null && mainPeople == null) return this;
+    return SimilarityCandidate(
+      visualHash: visualHash,
+      capturedAt: capturedAt,
+      captureSource: captureSource,
+      tieBreaker: tieBreaker,
+      colorHistogram: colorHistogram,
+      faceCount: mainFaceCount ?? faceCount,
+      colorLayout: colorLayout,
+      subjectColors: mainPeople == null ? subjectColors : mainPeople!.first,
+      personColors: mainPeople ?? personColors,
+      isDocument: isDocument,
+      documentDetail: documentDetail,
+      latitude: latitude,
+      longitude: longitude,
+      largestFaceArea: largestFaceArea,
+    );
+  }
+
+  /// Share of the picture the largest face fills (0 to 1), or null when
+  /// unknown. Small faces give noisy clothing colours.
+  final double? largestFaceArea;
 
   /// Where the photo was taken (degrees), from its EXIF data, or null.
   final double? latitude;
@@ -1000,6 +1073,9 @@ List<SimilarityCluster> clusterSimilar(
   List<SimilarityCandidate> candidates, {
   SimilarityThresholds thresholds = const SimilarityThresholds(),
 }) {
+  if (thresholds.partitionSamePeople) {
+    candidates = [for (final c in candidates) c.asMainPeople()];
+  }
   if (!thresholds.useCaptureTime) {
     return _clusterByContent(candidates, thresholds);
   }
@@ -1113,6 +1189,10 @@ List<double>? distinctiveColors(List<double> region, List<double> whole) {
 /// person, a couple, or a group. Unknown counts never conflict.
 bool compositionsConflict(int? a, int? b) {
   if (a == null || b == null) return false;
+  // A couple and a trio are the same shot when one person steps in or out of
+  // the frame, or one small face is missed. The clothing test still requires
+  // both people of the couple to be in the trio.
+  if (math.min(a, b) == 2 && (a - b).abs() == 1) return false;
   int kind(int count) => count <= 0 ? 0 : (count >= 3 ? 3 : count);
   return kind(a) != kind(b);
 }
@@ -1121,25 +1201,73 @@ bool compositionsConflict(int? a, int? b) {
 /// shot. The count must differ by at least [limit], and in a crowd also by at
 /// least 40 % of the larger count, because face detection misses a few faces
 /// in big groups. Unknown counts never conflict.
-bool faceCountsConflict(int? a, int? b, int limit) {
+bool faceCountsConflict(int? a, int? b, int limit, {int exactUpTo = 0}) {
   if (a == null || b == null) return false;
   final difference = (a - b).abs();
+  // Up to [exactUpTo] people the count must be the same, so a pair is never
+  // grouped with a trio (someone else is in it).
+  if (difference > 0 && math.max(a, b) <= exactUpTo) return true;
   final crowd = (math.max(a, b) * 0.4).ceil();
   return difference >= math.max(limit, crowd);
+}
+
+/// How many of the people read in the photo with fewer people may lack a
+/// match in the other photo's clothing before the two count as different
+/// people.
+///
+/// People move, turn away or are hidden, so a pair must match fully but a
+/// group of three or more may lose one. In a big crowd only the four largest
+/// faces are read, and which four changes from shot to shot, so a single
+/// match is enough ([partialSample]).
+int clothingMissesAllowed(int people, bool partialSample) =>
+    partialSample ? math.max(0, people - 1) : (people >= 3 ? 1 : 0);
+
+/// How many of the people in the photo with fewer people have a match in the
+/// other photo's clothing within [limit]: (matched, total).
+(int, int) clothingMatchCount(
+  List<List<double>> a,
+  List<List<double>> b,
+  double limit,
+) {
+  final fewer = a.length <= b.length ? a : b;
+  final more = a.length <= b.length ? b : a;
+  final used = <int>{};
+  var matched = 0;
+  for (final person in fewer) {
+    var best = -1;
+    var bestDistance = double.infinity;
+    for (var i = 0; i < more.length; i++) {
+      if (used.contains(i)) continue;
+      final distance = histogramDistance(person, more[i]);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    }
+    if (best >= 0 && bestDistance <= limit) {
+      matched++;
+      used.add(best);
+    }
+  }
+  return (matched, fewer.length);
 }
 
 bool clothingConflict(
   List<List<double>>? a,
   List<List<double>>? b,
-  double limit,
-) {
+  double limit, {
+  bool partialSample = false,
+  bool strict = false,
+}) {
   if (a == null || b == null || a.isEmpty || b.isEmpty || limit >= 1.0) {
     return false;
   }
   final fewer = a.length <= b.length ? a : b;
   final more = a.length <= b.length ? b : a;
   final used = <int>{};
-  final allowedMisses = fewer.length >= 4 ? 1 : 0;
+  final allowedMisses = strict
+      ? (fewer.length >= 4 ? 1 : 0)
+      : clothingMissesAllowed(fewer.length, partialSample);
   var misses = 0;
   for (final person in fewer) {
     var best = -1;
@@ -1165,6 +1293,63 @@ bool clothingConflict(
   return false;
 }
 
+/// Faces smaller than this share of the picture give noisy clothing colours
+/// (a shared or compressed photo, or people far from the camera).
+const _smallFaceArea = 0.02;
+
+/// The clothing test for two photos, allowing for how far the colours can be
+/// trusted: with small faces the limit is relaxed, in a crowd (five or more
+/// faces, of which only four are read) one match is enough, and a group of
+/// three or more may lose one person. A pair is still held to a full match.
+bool peopleClothingConflict(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit, {
+  bool strict = false,
+}) {
+  final peopleA = a.people;
+  final peopleB = b.people;
+  if (peopleA == null || peopleB == null) return false;
+  if (strict) {
+    return clothingConflict(peopleA, peopleB, limit, strict: true);
+  }
+  return clothingConflict(
+    peopleA,
+    peopleB,
+    clothingLimitFor(a, b, limit),
+    partialSample: isPartlyReadCrowd(a, b),
+  );
+}
+
+/// [limit] relaxed when both photos have only small faces, whose clothing
+/// colours are noisy.
+double clothingLimitFor(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit,
+) {
+  final areaA = a.largestFaceArea;
+  final areaB = b.largestFaceArea;
+  final small =
+      areaA != null &&
+      areaB != null &&
+      areaA < _smallFaceArea &&
+      areaB < _smallFaceArea;
+  return limit >= 1.0 || !small ? limit : math.min(0.99, limit * 1.4);
+}
+
+/// Whether the pair is a crowd (five or more faces) of which only some of the
+/// people were read.
+bool isPartlyReadCrowd(SimilarityCandidate a, SimilarityCandidate b) {
+  final peopleA = a.people;
+  final peopleB = b.people;
+  if (peopleA == null || peopleB == null) return false;
+  final facesA = a.faceCount ?? 0;
+  final facesB = b.faceCount ?? 0;
+  return math.max(facesA, facesB) >= 5 &&
+      (facesA > peopleA.length || facesB > peopleB.length);
+}
+
 /// Content-only grouping (see [SimilarityThresholds.content]): every pair is
 /// compared, with no time window, so a copied-in photo can match one taken
 /// years earlier. Quadratic in the number of photos, which is fine for a
@@ -1172,14 +1357,34 @@ bool clothingConflict(
 /// How much tighter the clothing test is with "same people only".
 const _samePeopleLimitScale = 0.65;
 
+/// Best shots: two photos with a trustworthy camera time further apart than
+/// this are not linked on clothing colours alone (see [pairMiss]).
+const peopleTierMaxGapMs = 6 * 60 * 60 * 1000;
+
+/// The clothing limit a scan actually uses (Best shots "Same people only" is
+/// tighter than the level's own limit), for the scan details.
+double subjectLimitOf(SimilarityThresholds thresholds) =>
+    thresholds.maxSubjectDistance *
+    (thresholds.requireSamePeople ? _samePeopleLimitScale : 1.0);
+
 /// Splits [group] into parts where every pair of members is compatible, so a
 /// chain of look-alikes cannot join different people. Members with the most
 /// direct links seed the parts, which keeps the biggest consistent set whole.
+/// Hash bits and colour-layout difference under which two photos count as the
+/// same frame (a burst or the same shot twice) when a group is partitioned.
+/// Faces from which Best moments treats a photo as a crowd: the clothing read
+/// says too little about who is in it to part two alike photos.
+const _crowdFaces = 6;
+
+const _sameFrameHash = 4;
+const _sameFrameLayout = 0.05;
+
 List<List<int>> _partitionByCompatibility(
   List<int> group,
   List<Set<int>> links,
-  bool Function(int, int) compatible,
-) {
+  bool Function(int, int) compatible, {
+  bool Function(int, int)? sameFrame,
+}) {
   if (group.length < 3) {
     return group.length == 2 && !compatible(group[0], group[1])
         ? [
@@ -1188,23 +1393,288 @@ List<List<int>> _partitionByCompatibility(
           ]
         : [group];
   }
-  final ordered = [...group]
-    ..sort((a, b) {
-      final byLinks = links[b].length.compareTo(links[a].length);
-      return byLinks != 0 ? byLinks : a.compareTo(b);
-    });
-  final parts = <List<int>>[];
-  for (final member in ordered) {
-    final home = parts.indexWhere(
-      (part) => part.every((other) => compatible(member, other)),
-    );
-    if (home >= 0) {
-      parts[home].add(member);
-    } else {
-      parts.add([member]);
+  // Photos of the same frame form one unit that is placed as a whole: a unit
+  // joins a part when it is compatible with every other unit in it through at
+  // least one of its photos. Without [sameFrame] every unit is one photo.
+  final parent = {for (final member in group) member: member};
+  int find(int member) {
+    while (parent[member] != member) {
+      parent[member] = parent[parent[member]!]!;
+      member = parent[member]!;
+    }
+    return member;
+  }
+
+  if (sameFrame != null) {
+    for (var a = 0; a < group.length; a++) {
+      for (var b = a + 1; b < group.length; b++) {
+        if (sameFrame(group[a], group[b])) {
+          parent[find(group[b])] = find(group[a]);
+        }
+      }
     }
   }
-  return [for (final part in parts) part..sort()];
+  final byRoot = <int, List<int>>{};
+  for (final member in group) {
+    byRoot.putIfAbsent(find(member), () => []).add(member);
+  }
+  int mostLinks(List<int> unit) =>
+      unit.map((member) => links[member].length).reduce(math.max);
+  final units = byRoot.values.toList()
+    ..sort((a, b) {
+      final byLinks = mostLinks(b).compareTo(mostLinks(a));
+      return byLinks != 0 ? byLinks : a.first.compareTo(b.first);
+    });
+  final parts = <List<List<int>>>[];
+  for (final unit in units) {
+    final home = parts.indexWhere(
+      (part) => part.every(
+        (other) => unit.any(
+          (member) => other.any((o) => compatible(member, o)),
+        ),
+      ),
+    );
+    if (home >= 0) {
+      parts[home].add(unit);
+    } else {
+      parts.add([unit]);
+    }
+  }
+  return [
+    for (final part in parts) [for (final unit in part) ...unit]..sort(),
+  ];
+}
+
+/// Why two photos that are not directly alike may not share a group (the
+/// same-people check of Best shots "Same people only" and of Best moments),
+/// or null when they may. The scan uses it to part a chain of look-alikes; the
+/// scan details use it to say why two moments stayed apart.
+String? _splitReason(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  SimilarityThresholds thresholds, {
+  bool mostlySameScene = false,
+  bool ignoreClothing = false,
+}) {
+  final limit =
+      thresholds.maxSubjectDistance *
+      (thresholds.requireSamePeople ? _samePeopleLimitScale : 1.0);
+  if ((thresholds.partitionSamePeople || thresholds.strictPeople) &&
+      faceCountsConflict(
+        a.faceCount,
+        b.faceCount,
+        thresholds.maxFaceCountDifference,
+        exactUpTo: thresholds.exactFacesUpTo,
+      ) &&
+      !(thresholds.partitionSamePeople &&
+          _tighterCropEveryoneMatches(a, b, limit))) {
+    return 'One shows ${a.faceCount} people and the other ${b.faceCount}, '
+        'which is too different a number of people for the same group.';
+  }
+  // Best moments only: in a crowd (six or more faces in both photos) only a few
+  // people's clothing is read and which ones changes from shot to shot, so
+  // two crowd photos that are alike in the picture are one moment even
+  // when the people read do not overlap. Still the same scene: a birthday
+  // party and a Diwali gathering are both crowds, but different moments.
+  if (thresholds.partitionSamePeople &&
+      (a.faceCount ?? 0) >= _crowdFaces &&
+      (b.faceCount ?? 0) >= _crowdFaces) {
+    return _sameScene(a, b, colour: _sameSceneColourCrowd)
+        ? null
+        : 'They look like different backgrounds (${pairNumbers(a, b)}).';
+  }
+  final peopleA = a.people;
+  final peopleB = b.people;
+  if (peopleA == null ||
+      peopleB == null ||
+      peopleA.isEmpty ||
+      peopleB.isEmpty) {
+    return 'The clothing of the people in one of them could not be read.';
+  }
+  // Best moments: two photos that are not directly alike must still show
+  // the same scene. Clothing colours alone are a weak test (yellow matches
+  // yellow), so without this a chain of look-alikes could put a couple at
+  // one decoration with another pair at a different party.
+  if (thresholds.partitionSamePeople &&
+      !(mostlySameScene
+          ? _sameScene(
+              a,
+              b,
+              colour: _mostlySameColour,
+              layout: _mostlySameLayout,
+            )
+          : _sameScene(a, b))) {
+    return 'They look like different backgrounds (${pairNumbers(a, b)}).';
+  }
+  // One person photographed nearer or further away: the clothing colour below
+  // the face changes with the zoom, so a caller that has a chain of alike
+  // photos between the two may skip the clothing comparison.
+  if (ignoreClothing) return null;
+  final tight = _tightClothing(thresholds, a, b);
+  final strictNow = thresholds.strictPeople || tight;
+  // Joining two parts of one moment: a pair or trio in the same scene may be
+  // a little over the clothing limit (0.30 instead of 0.25) when every other
+  // check passes.
+  final clothesLimit =
+      mostlySameScene &&
+          thresholds.partitionSamePeople &&
+          math.max(a.faceCount ?? 0, b.faceCount ?? 0) <= 3
+      ? limit * _joinClothingSlack
+      : _strictZoomLimit(thresholds, a, b, limit);
+  if (!peopleClothingConflict(a, b, clothesLimit, strict: strictNow)) {
+    return null;
+  }
+  // Best moments: one person who moved or turned is not a different group.
+  if (thresholds.partitionSamePeople &&
+      thresholds.sceneOverridesClothing &&
+      (_onlyOnePersonDiffers(
+            a,
+            b,
+            clothesLimit,
+            minPeople: 3,
+            relax: !tight,
+          ) ||
+          _sameBackdropMostMatch(thresholds, a, b, clothesLimit))) {
+    return null;
+  }
+  if (_sameOutfitHalfMatch(thresholds, a, b, clothesLimit)) return null;
+  final usedLimit = strictNow ? clothesLimit : clothingLimitFor(a, b, clothesLimit);
+  final (matched, total) = clothingMatchCount(peopleA, peopleB, usedLimit);
+  return 'Only $matched of the $total people read in one photo match '
+      'clothing in the other, so they may be different people '
+      '(closest clothing differences ${_clothingNumbers(peopleA, peopleB)}; '
+      'whole-group outfit difference ${_outfitNumber(peopleA, peopleB)}; '
+      'limit ${usedLimit.toStringAsFixed(2)}).';
+}
+
+/// The colour difference between everyone's clothing taken together (each
+/// photo's people averaged into one colour profile), for the scan details. It
+/// does not depend on who stands where or whose clothes are hidden, so it
+/// shows whether the same outfits are in both photos.
+String _outfitNumber(List<List<double>> a, List<List<double>> b) {
+  final distance = _outfitDistance(a, b);
+  return distance == null ? 'n/a' : distance.toStringAsFixed(2);
+}
+
+double? _outfitDistance(List<List<double>> a, List<List<double>> b) {
+  List<double> average(List<List<double>> people) {
+    final out = List<double>.filled(people.first.length, 0);
+    for (final person in people) {
+      for (var i = 0; i < out.length && i < person.length; i++) {
+        out[i] += person[i] / people.length;
+      }
+    }
+    return out;
+  }
+
+  if (a.isEmpty || b.isEmpty || a.first.length != b.first.length) return null;
+  return histogramDistance(average(a), average(b));
+}
+
+/// Best shots "Same people only", two or more people: when at least half of
+/// them match one by one and everyone's clothing taken together (see
+/// [_outfitDistance]) is within [_outfitShare] of the clothing limit, the
+/// photos show the same outfits even though some people stand elsewhere or
+/// have their clothes hidden, or a couple at two zooms. For a pair one person
+/// must match and the two together must still read as the same outfit, so one
+/// shared person plus a differently dressed one stays apart. The limit follows the clothing setting
+/// (Strict 0.07, Balanced 0.10, Loose 0.18).
+const _outfitShare = 0.55;
+
+bool _sameOutfitHalfMatch(
+  SimilarityThresholds thresholds,
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit,
+) {
+  if (!thresholds.strictPeople) return false;
+  final peopleA = a.people;
+  final peopleB = b.people;
+  if (peopleA == null || peopleB == null) return false;
+  final (matched, total) = clothingMatchCount(peopleA, peopleB, limit);
+  if (total < 2 || matched * 2 < total) return false;
+  final outfit = _outfitDistance(peopleA, peopleB);
+  return outfit != null &&
+      outfit <= thresholds.maxSubjectDistance * _outfitShare;
+}
+
+/// The closest clothing colour difference of each person in the photo with
+/// fewer people, for the scan details ("0.31, 0.04").
+String _clothingNumbers(List<List<double>> a, List<List<double>> b) {
+  final fewer = a.length <= b.length ? a : b;
+  final more = a.length <= b.length ? b : a;
+  return [
+    for (final person in fewer)
+      more
+          .map((other) => histogramDistance(person, other))
+          .reduce(math.min)
+          .toStringAsFixed(2),
+  ].join(', ');
+}
+
+/// Best moments: joins two groups that the same-people check kept apart when
+/// they are really one moment seen a little differently: some photo of one is
+/// directly alike (same pose and background) a photo of the other, and every
+/// pair across the two groups has the same number of people, matching clothing
+/// and mostly the same background ([_splitReason] with the looser scene test).
+List<List<int>> _mergeAlikeGroups(
+  List<List<int>> groups,
+  List<Set<int>> links,
+  bool Function(int, int) compatible,
+) {
+  final memo = <int, bool>{};
+  final size = links.length;
+  bool ok(int i, int j) => memo.putIfAbsent(
+    i < j ? i * size + j : j * size + i,
+    () => compatible(i, j),
+  );
+  final result = [for (final group in groups) [...group]];
+  var merged = true;
+  while (merged) {
+    merged = false;
+    for (var x = 0; x < result.length && !merged; x++) {
+      for (var y = x + 1; y < result.length && !merged; y++) {
+        var linked = false;
+        var allOk = true;
+        for (final p in result[x]) {
+          for (final q in result[y]) {
+            if (links[p].contains(q)) linked = true;
+            if (!ok(p, q)) {
+              allOk = false;
+              break;
+            }
+          }
+          if (!allOk) break;
+        }
+        if (allOk && linked) {
+          result[x] = [...result[x], ...result[y]]..sort();
+          result.removeAt(y);
+          merged = true;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// Why [a] and [b] are kept apart by the same-people check although they may
+/// be directly alike (null when nothing keeps them apart). For the scan
+/// details.
+String? splitReason(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  SimilarityThresholds thresholds,
+) {
+  if (thresholds.partitionSamePeople) {
+    a = a.asMainPeople();
+    b = b.asMainPeople();
+  }
+  if (!(thresholds.requireSamePeople || thresholds.partitionSamePeople)) {
+    return pairMissReason(a, b, thresholds);
+  }
+  if ((a.faceCount ?? 0) == 0 || (b.faceCount ?? 0) == 0) return null;
+  if (pairMiss(a, b, thresholds) == null) return null;
+  return _splitReason(a, b, thresholds);
 }
 
 List<SimilarityCluster> _clusterByContent(
@@ -1226,185 +1696,37 @@ List<SimilarityCluster> _clusterByContent(
   }
 
   // Whether two photos are directly alike (every guard and tier applies).
-  bool linkedPair(int i, int j, [double relax = 1.0]) {
-    final current = candidates[order[i]];
-      final earlier = candidates[order[j]];
-      // Photos known to be taken far apart are different moments, however
-      // alike they look.
-      if (thresholds.maxLinkGapMs > 0 &&
-          earlier.captureSource == CaptureSource.exif &&
-          current.captureSource == CaptureSource.exif &&
-          (current.capturedAt - earlier.capturedAt).abs() >
-              thresholds.maxLinkGapMs) {
-        return false;
-      }
-      // Photos known to be taken in different places are different moments.
-      if (thresholds.maxPlaceMeters > 0 &&
-          earlier.latitude != null &&
-          earlier.longitude != null &&
-          current.latitude != null &&
-          current.longitude != null &&
-          distanceMeters(
-                earlier.latitude!,
-                earlier.longitude!,
-                current.latitude!,
-                current.longitude!,
-              ) >
-              thresholds.maxPlaceMeters) {
-        return false;
-      }
-      final earlierFaces = earlier.faceCount;
-      final currentFaces = current.faceCount;
-      // The loosest tier (colours only) also wants the same number of people.
-      final sameFaces =
-          earlierFaces == null ||
-          currentFaces == null ||
-          earlierFaces == currentFaces;
-      if (faceCountsConflict(
-        earlierFaces,
-        currentFaces,
-        thresholds.maxFaceCountDifference,
-      )) {
-        return false;
-      }
-      if (thresholds.splitComposition &&
-          compositionsConflict(earlierFaces, currentFaces)) {
-        return false;
-      }
-      // A person in one photo and nobody in the other is a different picture.
-      if (thresholds.requireSamePeople &&
-          earlierFaces != null &&
-          currentFaces != null &&
-          (earlierFaces == 0) != (currentFaces == 0)) {
-        return false;
-      }
-      final distance = hammingDistance(earlier.visualHash, current.visualHash);
-      if (earlier.isDocument || current.isDocument) {
-        // Pages of text look alike at low resolution, so a document links
-        // only to a near-identical copy of itself.
-        final detailA = earlier.documentDetail;
-        final detailB = current.documentDetail;
-        if (earlier.isDocument &&
-            current.isDocument &&
-            detailA != null &&
-            detailB != null &&
-            distance <= thresholds.documentHashDistance &&
-            layoutDistance(detailA, detailB) <=
-                thresholds.documentDetailDistance) {
-          return true;
-        }
-        return false;
-      }
-      // One photo has a face but no clothing colours (blurred, or the clothes
-      // blend into the scene) while the other has them: with only the
-      // background to go on, a different person in the same room would match,
-      // so such a pair must be a near-identical shot.
-      if (thresholds.maxSubjectDistance < 1.0) {
-        bool noClothes(SimilarityCandidate c) =>
-            (c.faceCount ?? 0) > 0 && !(c.people?.isNotEmpty ?? false);
-        // With "same people only" a pair that has faces but no clothing to
-        // compare on either side is held to the same near-identical test.
-        final lacksEvidence = thresholds.requireSamePeople
-            ? noClothes(earlier) || noClothes(current)
-            : noClothes(earlier) != noClothes(current);
-        if (lacksEvidence) {
-          final la = earlier.colorLayout;
-          final lb = current.colorLayout;
-          return distance <= thresholds.noLayoutHashDistance &&
-              (la == null || lb == null || layoutDistance(la, lb) <= 0.05);
-        }
-      }
-      // A trustworthy camera time (never a file date) can confirm a match
-      // that the pictures alone only suggest, however the structure changed.
-      final trusted =
-          thresholds.trustedGapMs > 0 &&
-          earlier.captureSource == CaptureSource.exif &&
-          current.captureSource == CaptureSource.exif &&
-          (current.capturedAt - earlier.capturedAt).abs() <=
-              thresholds.trustedGapMs;
-      final hashGate = (math.max(
-                thresholds.shiftHashDistance,
-                thresholds.histLinkDistance > 0
-                    ? thresholds.histHashDistance
-                    : 0,
-              ) *
-              (relax > 1 ? 1.25 : 1.0))
-          .round();
-      final peopleTier =
-          thresholds.peopleHistDistance > 0 &&
-          thresholds.maxSubjectDistance < 1.0 &&
-          (earlier.people?.isNotEmpty ?? false) &&
-          (current.people?.isNotEmpty ?? false);
-      if (distance > hashGate && !trusted && !peopleTier) return false;
-      // Same people in the same clothes: everyone in the photo with fewer
-      // people must have a match in the other one.
-      // Photos taken minutes apart at the same place get more slack: people
-      // swap places, turn around or hold something that covers their clothes.
-      final subjectLimit = trusted
-          ? math.min(1.0, thresholds.maxSubjectDistance * 1.6)
-          : thresholds.maxSubjectDistance *
-                (thresholds.requireSamePeople ? _samePeopleLimitScale : 1.0);
-      if (clothingConflict(earlier.people, current.people, subjectLimit)) {
-        return false;
-      }
-      final a = earlier.colorLayout;
-      final b = current.colorLayout;
-      var linked = false;
-      if (a == null || b == null) {
-        linked = distance <= thresholds.noLayoutHashDistance;
-      } else {
-        final layout = layoutDistance(a, b);
-        linked =
-            (distance <= thresholds.maxLinkDistance &&
-                layout <= thresholds.layoutLinkDistance * relax) ||
-            (distance <= thresholds.shiftHashDistance &&
-                layout <= thresholds.shiftLayoutDistance * relax);
-        // People moved or the camera zoomed: structure changed, colours did
-        // not.
-        final histA = earlier.colorHistogram;
-        final histB = current.colorHistogram;
-        if (!linked &&
-            thresholds.histLinkDistance > 0 &&
-            histA != null &&
-            histB != null &&
-            distance <= (thresholds.histHashDistance * (relax > 1 ? 1.25 : 1.0)) &&
-            sameFaces &&
-            layout <= thresholds.histLayoutDistance * relax &&
-            histogramDistance(histA, histB) <=
-                thresholds.histLinkDistance * relax) {
-          linked = true;
-        }
-      }
-      if (!linked && trusted) {
-        final histA = earlier.colorHistogram;
-        final histB = current.colorHistogram;
-        linked =
-            histA != null &&
-            histB != null &&
-            a != null &&
-            b != null &&
-            histogramDistance(histA, histB) <=
-                thresholds.trustedColorDistance &&
-            layoutDistance(a, b) <= thresholds.trustedLayoutDistance;
-      }
-      if (!linked && peopleTier) {
-        // The same people in the same clothes against a similar background:
-        // pose and framing do not matter.
-        final histA = earlier.colorHistogram;
-        final histB = current.colorHistogram;
-        linked =
-            histA != null &&
-            histB != null &&
-            histogramDistance(histA, histB) <=
-                thresholds.peopleHistDistance * relax &&
-            (a == null || b == null || layoutDistance(a, b) <= 0.30);
-      }
-      return linked;
-  }
+  bool linkedPair(int i, int j, [double relax = 1.0]) =>
+      pairMiss(candidates[order[i]], candidates[order[j]], thresholds, relax) ==
+      null;
 
   // Direct links are kept, not just their union, so a long chain of
   // look-alikes can be split afterwards.
   final links = List<Set<int>>.generate(order.length, (_) => <int>{});
+
+  // Best moments, one person in both photos: the clothing colour under a face
+  // drifts with the zoom (a close portrait against a wider one), so two photos
+  // that are not directly alike still belong together when a third photo is
+  // directly alike both and the background is the same.
+  bool singlePersonChain(
+    int i,
+    int j,
+    SimilarityCandidate a,
+    SimilarityCandidate b,
+    bool mostly,
+  ) =>
+      thresholds.partitionSamePeople &&
+      a.faceCount == 1 &&
+      b.faceCount == 1 &&
+      links[i].any(links[j].contains) &&
+      _splitReason(
+            a,
+            b,
+            thresholds,
+            mostlySameScene: mostly,
+            ignoreClothing: true,
+          ) ==
+          null;
   for (var i = 1; i < order.length; i++) {
     for (var j = 0; j < i; j++) {
       if (!linkedPair(i, j)) continue;
@@ -1420,14 +1742,19 @@ List<SimilarityCluster> _clusterByContent(
   }
   var groups = <List<int>>[
     for (final component in positions.values)
-      ..._splitLooseChain(
-        component,
-        links,
-        thresholds.splitShare,
-        minLinks: thresholds.trustedGapMs > 0 || thresholds.splitShare < 0.5
-            ? 3
-            : 0,
-      ),
+      // With the pairwise same-people check (Best moments) the chain split is
+      // not needed, and it would part two photos that match each other.
+      if (thresholds.partitionSamePeople)
+        component
+      else
+        ..._splitLooseChain(
+          component,
+          links,
+          thresholds.splitShare,
+          minLinks: thresholds.trustedGapMs > 0 || thresholds.splitShare < 0.5
+              ? 3
+              : 0,
+        ),
   ];
   if (thresholds.attachRelax > 1) {
     groups = _joinNeighbours(
@@ -1435,7 +1762,7 @@ List<SimilarityCluster> _clusterByContent(
       (i, j) => linkedPair(i, j, thresholds.attachRelax),
     );
   }
-  if (thresholds.requireSamePeople) {
+  if (thresholds.requireSamePeople || thresholds.partitionSamePeople) {
     // Links chain: A matches B and B matches C, so A and C end up together
     // even when they show different people. With "same people only" every
     // pair of photos with faces in a group must itself be a match.
@@ -1444,25 +1771,49 @@ List<SimilarityCluster> _clusterByContent(
       final b = candidates[order[j]];
       if ((a.faceCount ?? 0) == 0 || (b.faceCount ?? 0) == 0) return true;
       if (linkedPair(i, j)) return true;
-      final peopleA = a.people;
-      final peopleB = b.people;
-      if (peopleA == null ||
-          peopleB == null ||
-          peopleA.isEmpty ||
-          peopleB.isEmpty) {
-        return false;
-      }
-      return !clothingConflict(
-        peopleA,
-        peopleB,
-        thresholds.maxSubjectDistance * _samePeopleLimitScale,
-      );
+      if (_splitReason(a, b, thresholds) == null) return true;
+      return singlePersonChain(i, j, a, b, false);
+    }
+
+    // Near-identical frames (a burst, the same shot twice) travel together,
+    // so a third photo that matches only one of them cannot part them.
+    bool sameFrame(int i, int j) {
+      final a = candidates[order[i]];
+      final b = candidates[order[j]];
+      final layoutA = a.colorLayout;
+      final layoutB = b.colorLayout;
+      if (layoutA == null || layoutB == null) return false;
+      if (a.faceCount != b.faceCount) return false;
+      return hammingDistance(a.visualHash, b.visualHash) <= _sameFrameHash &&
+          layoutDistance(layoutA, layoutB) <= _sameFrameLayout &&
+          linkedPair(i, j);
     }
 
     groups = [
       for (final group in groups)
-        ..._partitionByCompatibility(group, links, sameOrUnknown),
+        ..._partitionByCompatibility(
+          group,
+          links,
+          sameOrUnknown,
+          sameFrame: thresholds.partitionSamePeople ? sameFrame : null,
+        ),
     ];
+    if (thresholds.partitionSamePeople) {
+      // The pair-by-pair check parts a moment on a single background or
+      // crop difference. Join the parts again when they are one moment.
+      bool mostlyCompatible(int i, int j) {
+        final a = candidates[order[i]];
+        final b = candidates[order[j]];
+        if ((a.faceCount ?? 0) == 0 || (b.faceCount ?? 0) == 0) return true;
+        if (linkedPair(i, j)) return true;
+        if (_splitReason(a, b, thresholds, mostlySameScene: true) == null) {
+          return true;
+        }
+        return singlePersonChain(i, j, a, b, true);
+      }
+
+      groups = _mergeAlikeGroups(groups, links, mostlyCompatible);
+    }
   }
   return [
     for (final group in groups)
@@ -1794,4 +2145,654 @@ PairMetrics evaluateGrouping({
     falsePositives: predictedPairs.length - hits,
     falseNegatives: truthPairs.length - hits,
   );
+}
+
+/// The first check that stops two photos from being directly alike.
+enum PairMiss {
+  timeApart,
+  placeApart,
+  faceCount,
+  composition,
+  personVsNone,
+  document,
+  noClothing,
+  framing,
+  clothing,
+  notCloseEnough,
+}
+
+/// True when two photos show the same number of people (two or more) and
+/// all but one of them match in clothing. With a nearly identical frame this
+/// is one person who moved, turned or was half hidden, not a different group.
+/// Best moments, photos of up to five faces: the plain clothing test with no
+/// extra room for small faces, the one Best shots uses with "Same people
+/// only". Colours of a woman in a red saree and a girl in pink are close, so
+/// the relaxed test let a different pair (or a group with a few different
+/// people) through. Crowds keep the relaxed test: only a few of their people
+/// are read.
+bool _tightClothing(
+  SimilarityThresholds thresholds,
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+) =>
+    thresholds.partitionSamePeople &&
+    math.max(a.faceCount ?? 0, b.faceCount ?? 0) <= 5;
+
+bool _onlyOnePersonDiffers(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit, {
+  int minPeople = 2,
+  bool relax = true,
+}) {
+  final peopleA = a.people;
+  final peopleB = b.people;
+  if (peopleA == null || peopleB == null) return false;
+  if ((a.faceCount ?? peopleA.length) != (b.faceCount ?? peopleB.length)) {
+    return false;
+  }
+  final (matched, total) = clothingMatchCount(
+    peopleA,
+    peopleB,
+    relax ? clothingLimitFor(a, b, limit) : limit,
+  );
+  return total >= minPeople && matched >= total - 1;
+}
+
+/// Best moments: the two photos differ by exactly one face (someone stepped
+/// in or out, or a tighter crop cut one person) and both show at least two
+/// people. [pairMiss] has already checked their clothing by then, with the
+/// usual allowance for one person who moved or was hidden, so this only lifts
+/// the "same number of faces" condition of the colour-based link.
+bool _oneMoreFaceEveryoneMatches(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit,
+) {
+  final facesA = a.faceCount;
+  final facesB = b.faceCount;
+  if (facesA == null || facesB == null) return false;
+  if ((facesA - facesB).abs() != 1) return false;
+  if (math.min(facesA, facesB) < 2) return false;
+  final peopleA = a.people;
+  final peopleB = b.people;
+  return peopleA != null &&
+      peopleB != null &&
+      peopleA.isNotEmpty &&
+      peopleB.isNotEmpty;
+}
+
+/// Best moments, same-people check inside one moment: a photo with two faces
+/// fewer than another (a tighter crop of the same scene, where the faces at
+/// the edge fall outside the frame) is still the same group when it shows at
+/// least three people and every one of them matches someone's clothing in the
+/// wider photo.
+bool _tighterCropEveryoneMatches(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit,
+) {
+  final facesA = a.faceCount;
+  final facesB = b.faceCount;
+  final peopleA = a.people;
+  final peopleB = b.people;
+  if (facesA == null ||
+      facesB == null ||
+      peopleA == null ||
+      peopleB == null ||
+      peopleA.isEmpty ||
+      peopleB.isEmpty) {
+    return false;
+  }
+  if ((facesA - facesB).abs() != 2 || math.min(facesA, facesB) < 3) {
+    return false;
+  }
+  final (matched, total) = clothingMatchCount(
+    peopleA,
+    peopleB,
+    clothingLimitFor(a, b, limit),
+  );
+  return total >= 3 && matched == total;
+}
+
+/// Colour and layout difference up to which two photos that are not directly
+/// alike still count as the same scene (Best moments, same-people check).
+///
+/// The colour limit equals the one a direct colour link allows (0.10): the
+/// same people against a different background (a counter of lamps, then a
+/// window) differ by 0.09 to 0.14 in the scan details, the same scene by 0.08
+/// or less. Crowds, whose clothing says little, get a little more room.
+const _sameSceneColour = 0.10;
+const _sameSceneColourCrowd = 0.13;
+const _sameSceneLayout = 0.22;
+
+/// Looser limits for [_mergeAlikeGroups]: "mostly the same background". A
+/// tighter or wider crop of one scene differs by up to 0.15 in colour and 0.16
+/// in layout; a clearly different place by 0.21 and 0.24 or more.
+const _mostlySameColour = 0.16;
+const _mostlySameLayout = 0.18;
+
+/// Best moments, two to five people with the same number in both photos and
+/// everyone matching in clothing: the colour link allows 0.12 instead of 0.10
+/// when the colour layout is as close as 0.10 (the same scene, a slightly
+/// different crop). A different background differs by 0.15 or more in layout.
+const _nearSceneColour = 0.12;
+
+/// Best shots "Same people only": the same people read a little differently in
+/// a wide shot and a closer one (the crop, a raised arm, the light), by up to
+/// 0.06 to 0.16 in the scan details. When two photos show the same number of
+/// people (two or more), one face is at least 1.5 times the other's area, and
+/// the background is the same (colour 0.10, layout 0.12), the clothing limit
+/// is 1.4 times the plain one. A different group of people against the same
+/// backdrop still has to match everyone within that.
+const _strictZoomRatio = 1.5;
+const _strictZoomSlack = 1.4;
+const _strictZoomColour = 0.10;
+const _strictZoomLayout = 0.12;
+
+double _strictZoomLimit(
+  SimilarityThresholds thresholds,
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit,
+) {
+  if (!thresholds.strictPeople) return limit;
+  final faces = a.faceCount;
+  if (faces == null || faces < 2 || faces != b.faceCount) return limit;
+  final areaA = a.largestFaceArea;
+  final areaB = b.largestFaceArea;
+  final layoutA = a.colorLayout;
+  final layoutB = b.colorLayout;
+  final histA = a.colorHistogram;
+  final histB = b.colorHistogram;
+  if (areaA == null ||
+      areaB == null ||
+      areaA <= 0 ||
+      areaB <= 0 ||
+      layoutA == null ||
+      layoutB == null ||
+      histA == null ||
+      histB == null) {
+    return limit;
+  }
+  if (math.max(areaA, areaB) < _strictZoomRatio * math.min(areaA, areaB) ||
+      layoutDistance(layoutA, layoutB) > _strictZoomLayout ||
+      histogramDistance(histA, histB) > _strictZoomColour) {
+    return limit;
+  }
+  return math.min(0.99, limit * _strictZoomSlack);
+}
+
+/// Best moments, a wide shot against a close-up of the same two or three
+/// people (one face at least four times the other's area): the colour limit
+/// is 0.16 instead of 0.10 and clothing may differ by 0.35 instead of 0.25.
+const _bigZoomRatio = 4.0;
+const _bigZoomColour = 0.16;
+const _bigZoomClothingSlack = 1.4;
+const _nearSceneLayout = 0.10;
+
+/// Best moments, four or five people in nearly the same frame (shape difference
+/// up to 26, layout 0.10, colour 0.08): a balloon or a raised arm hides some
+/// clothing, so half of the people matching is enough. A different family at
+/// the same backdrop differs in the picture or in most of the clothing.
+const _backdropHash = 26;
+const _backdropLayout = 0.10;
+const _backdropColour = 0.08;
+
+/// Best moments, joining two groups: clothing may differ by this much more
+/// than the plain limit (a pair or trio, same scene, every other check passes).
+const _joinClothingSlack = 1.2;
+
+bool _sameBackdropMostMatch(
+  SimilarityThresholds thresholds,
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  double limit,
+) {
+  if (!thresholds.partitionSamePeople || !thresholds.sceneOverridesClothing) {
+    return false;
+  }
+  final peopleA = a.people;
+  final peopleB = b.people;
+  final layoutA = a.colorLayout;
+  final layoutB = b.colorLayout;
+  final histA = a.colorHistogram;
+  final histB = b.colorHistogram;
+  if (peopleA == null ||
+      peopleB == null ||
+      layoutA == null ||
+      layoutB == null ||
+      histA == null ||
+      histB == null) {
+    return false;
+  }
+  final faces = a.faceCount;
+  if (faces == null || faces != b.faceCount || faces < 4 || faces > 5) {
+    return false;
+  }
+  if (hammingDistance(a.visualHash, b.visualHash) > _backdropHash ||
+      layoutDistance(layoutA, layoutB) > _backdropLayout ||
+      histogramDistance(histA, histB) > _backdropColour) {
+    return false;
+  }
+  final (matched, total) = clothingMatchCount(peopleA, peopleB, limit);
+  return total >= 4 && matched * 2 >= total;
+}
+
+bool _sameScene(
+  SimilarityCandidate a,
+  SimilarityCandidate b, {
+  double colour = _sameSceneColour,
+  double layout = _sameSceneLayout,
+}) {
+  final histA = a.colorHistogram;
+  final histB = b.colorHistogram;
+  if (histA != null &&
+      histB != null &&
+      histogramDistance(histA, histB) > colour) {
+    return false;
+  }
+  final layoutA = a.colorLayout;
+  final layoutB = b.colorLayout;
+  return layoutA == null ||
+      layoutB == null ||
+      layoutDistance(layoutA, layoutB) <= layout;
+}
+
+/// "shape difference 12, layout 0.05, colour 0.02": how far apart two photos
+/// are on the picture checks, for the scan details.
+String pairNumbers(SimilarityCandidate a, SimilarityCandidate b) {
+  final layoutA = a.colorLayout;
+  final layoutB = b.colorLayout;
+  final histA = a.colorHistogram;
+  final histB = b.colorHistogram;
+  return [
+    'shape difference ${hammingDistance(a.visualHash, b.visualHash)}',
+    if (layoutA != null && layoutB != null)
+      'layout ${layoutDistance(layoutA, layoutB).toStringAsFixed(2)}',
+    if (histA != null && histB != null)
+      'colour ${histogramDistance(histA, histB).toStringAsFixed(2)}',
+  ].join(', ');
+}
+
+/// Whether [earlier] and [current] are directly alike under [thresholds]:
+/// null when they are, otherwise the first check that failed. Grouping and
+/// the "why not grouped" notes both use this, so a note can never disagree
+/// with what the scan did. [relax] above 1 is the looser pass that attaches
+/// leftover photos to a group.
+PairMiss? pairMiss(
+  SimilarityCandidate earlier,
+  SimilarityCandidate current,
+  SimilarityThresholds thresholds, [
+  double relax = 1.0,
+]) {
+  if (thresholds.partitionSamePeople) {
+    earlier = earlier.asMainPeople();
+    current = current.asMainPeople();
+  }
+  // Photos known to be taken far apart are different moments, however alike
+  // they look.
+  if (thresholds.maxLinkGapMs > 0 &&
+      earlier.captureSource == CaptureSource.exif &&
+      current.captureSource == CaptureSource.exif &&
+      (current.capturedAt - earlier.capturedAt).abs() >
+          thresholds.maxLinkGapMs) {
+    return PairMiss.timeApart;
+  }
+  // Photos known to be taken in different places are different moments.
+  if (thresholds.maxPlaceMeters > 0 &&
+      earlier.latitude != null &&
+      earlier.longitude != null &&
+      current.latitude != null &&
+      current.longitude != null &&
+      distanceMeters(
+            earlier.latitude!,
+            earlier.longitude!,
+            current.latitude!,
+            current.longitude!,
+          ) >
+          thresholds.maxPlaceMeters) {
+    return PairMiss.placeApart;
+  }
+  final earlierFaces = earlier.faceCount;
+  final currentFaces = current.faceCount;
+  // The loosest tier (colours only) also wants the same number of people.
+  final sameFaces =
+      earlierFaces == null ||
+      currentFaces == null ||
+      earlierFaces == currentFaces;
+  if (faceCountsConflict(
+    earlierFaces,
+    currentFaces,
+    thresholds.maxFaceCountDifference,
+    exactUpTo: thresholds.exactFacesUpTo,
+  )) {
+    return PairMiss.faceCount;
+  }
+  if (thresholds.splitComposition &&
+      compositionsConflict(earlierFaces, currentFaces)) {
+    return PairMiss.composition;
+  }
+  // A person in one photo and nobody in the other is a different picture.
+  if (thresholds.requireSamePeople &&
+      earlierFaces != null &&
+      currentFaces != null &&
+      (earlierFaces == 0) != (currentFaces == 0)) {
+    return PairMiss.personVsNone;
+  }
+  final distance = hammingDistance(earlier.visualHash, current.visualHash);
+  if (earlier.isDocument || current.isDocument) {
+    // Pages of text look alike at low resolution, so a document links only
+    // to a near-identical copy of itself.
+    final detailA = earlier.documentDetail;
+    final detailB = current.documentDetail;
+    if (earlier.isDocument &&
+        current.isDocument &&
+        detailA != null &&
+        detailB != null &&
+        distance <= thresholds.documentHashDistance &&
+        layoutDistance(detailA, detailB) <= thresholds.documentDetailDistance) {
+      return null;
+    }
+    return PairMiss.document;
+  }
+  // One photo has a face but no clothing colours (blurred, or the clothes
+  // blend into the scene) while the other has them: with only the background
+  // to go on, a different person in the same room would match, so such a pair
+  // must be a near-identical shot.
+  if (thresholds.maxSubjectDistance < 1.0) {
+    bool noClothes(SimilarityCandidate c) =>
+        (c.faceCount ?? 0) > 0 && !(c.people?.isNotEmpty ?? false);
+    // With "same people only" a pair that has faces but no clothing to
+    // compare on either side is held to the same near-identical test.
+    final lacksEvidence = thresholds.requireSamePeople
+        ? noClothes(earlier) || noClothes(current)
+        : noClothes(earlier) != noClothes(current);
+    if (lacksEvidence) {
+      final la = earlier.colorLayout;
+      final lb = current.colorLayout;
+      final near =
+          distance <= thresholds.noLayoutHashDistance &&
+          (la == null || lb == null || layoutDistance(la, lb) <= 0.05);
+      return near ? null : PairMiss.noClothing;
+    }
+  }
+  // A trustworthy camera time (never a file date) can confirm a match that the
+  // pictures alone only suggest, however the structure changed.
+  final trusted =
+      thresholds.trustedGapMs > 0 &&
+      earlier.captureSource == CaptureSource.exif &&
+      current.captureSource == CaptureSource.exif &&
+      (current.capturedAt - earlier.capturedAt).abs() <=
+          thresholds.trustedGapMs;
+  final hashGate =
+      (math.max(
+                thresholds.shiftHashDistance,
+                thresholds.histLinkDistance > 0
+                    ? thresholds.histHashDistance
+                    : 0,
+              ) *
+              (relax > 1 ? 1.25 : 1.0))
+          .round();
+  final peopleTier =
+      thresholds.peopleHistDistance > 0 &&
+      thresholds.maxSubjectDistance < 1.0 &&
+      (earlier.people?.isNotEmpty ?? false) &&
+      (current.people?.isNotEmpty ?? false);
+  // Best moments: the same two or three people photographed again from nearer
+  // or further away (one face at least twice the size of the other's), every
+  // one of them matching in clothing. The structure changes with the zoom,
+  // the colours do not.
+  final faceAreaA = earlier.largestFaceArea;
+  final faceAreaB = current.largestFaceArea;
+  final zoomTier =
+      thresholds.partitionSamePeople &&
+      earlierFaces != null &&
+      earlierFaces == currentFaces &&
+      earlierFaces >= 2 &&
+      earlierFaces <= 3 &&
+      (earlier.people?.isNotEmpty ?? false) &&
+      (current.people?.isNotEmpty ?? false) &&
+      faceAreaA != null &&
+      faceAreaB != null &&
+      faceAreaA > 0 &&
+      faceAreaB > 0 &&
+      math.max(faceAreaA, faceAreaB) >= 2 * math.min(faceAreaA, faceAreaB);
+  // A much bigger zoom (one face at least four times the other's area, a wide
+  // shot against a close-up): the background crop and the clothing below the
+  // face change a lot, so both get more room.
+  final bigZoom =
+      zoomTier &&
+      math.max(faceAreaA, faceAreaB) >=
+          _bigZoomRatio * math.min(faceAreaA, faceAreaB);
+  if (distance > hashGate && !trusted && !peopleTier && !zoomTier) {
+    return PairMiss.framing;
+  }
+  // Same people in the same clothes: everyone in the photo with fewer people
+  // must have a match in the other one. Photos taken minutes apart at the same
+  // place get more slack: people swap places, turn around or hold something
+  // that covers their clothes.
+  final subjectLimit = trusted
+      ? math.min(1.0, thresholds.maxSubjectDistance * 1.6)
+      : thresholds.maxSubjectDistance *
+            (thresholds.requireSamePeople ? _samePeopleLimitScale : 1.0);
+  var oneMissAllowed = false;
+  final clothesLimit = bigZoom
+      ? math.min(0.99, subjectLimit * _bigZoomClothingSlack)
+      : _strictZoomLimit(thresholds, earlier, current, subjectLimit);
+  if (peopleClothingConflict(
+    earlier,
+    current,
+    clothesLimit,
+    strict:
+        thresholds.strictPeople || _tightClothing(thresholds, earlier, current),
+  )) {
+    if (!thresholds.sceneOverridesClothing ||
+        !(_onlyOnePersonDiffers(
+              earlier,
+              current,
+              subjectLimit,
+              minPeople: thresholds.strictPeople || thresholds.partitionSamePeople ? 3 : 2,
+              relax: !_tightClothing(thresholds, earlier, current),
+            ) ||
+            _sameBackdropMostMatch(
+              thresholds,
+              earlier,
+              current,
+              subjectLimit,
+            ))) {
+      if (!_sameOutfitHalfMatch(thresholds, earlier, current, subjectLimit)) {
+        return PairMiss.clothing;
+      }
+    }
+    oneMissAllowed = true;
+  }
+  final a = earlier.colorLayout;
+  final b = current.colorLayout;
+  var linked = false;
+  if (a == null || b == null) {
+    linked = distance <= thresholds.noLayoutHashDistance;
+  } else {
+    final layout = layoutDistance(a, b);
+    linked =
+        (distance <= thresholds.maxLinkDistance &&
+            layout <= thresholds.layoutLinkDistance * relax) ||
+        (distance <= thresholds.shiftHashDistance &&
+            layout <= thresholds.shiftLayoutDistance * relax);
+    // People moved or the camera zoomed: structure changed, colours did not.
+    final histA = earlier.colorHistogram;
+    final histB = current.colorHistogram;
+    if (!linked &&
+        thresholds.histLinkDistance > 0 &&
+        histA != null &&
+        histB != null &&
+        distance <=
+            (thresholds.histHashDistance * (relax > 1 ? 1.25 : 1.0)) &&
+        (sameFaces ||
+            (thresholds.partitionSamePeople &&
+                _oneMoreFaceEveryoneMatches(earlier, current, subjectLimit))) &&
+        layout <= thresholds.histLayoutDistance * relax &&
+        histogramDistance(histA, histB) <= thresholds.histLinkDistance * relax) {
+      linked = true;
+    }
+  }
+  if (!linked && trusted && !oneMissAllowed) {
+    final histA = earlier.colorHistogram;
+    final histB = current.colorHistogram;
+    linked =
+        histA != null &&
+        histB != null &&
+        a != null &&
+        b != null &&
+        histogramDistance(histA, histB) <= thresholds.trustedColorDistance &&
+        layoutDistance(a, b) <= thresholds.trustedLayoutDistance;
+  }
+  if (!linked && peopleTier && !oneMissAllowed) {
+    // The same people in the same clothes against a similar background: pose
+    // and framing do not matter.
+    final histA = earlier.colorHistogram;
+    final histB = current.colorHistogram;
+    final byPeople =
+        histA != null &&
+        histB != null &&
+        histogramDistance(histA, histB) <= thresholds.peopleHistDistance * relax &&
+        (a == null || b == null || layoutDistance(a, b) <= 0.30);
+    // Best shots: this link ignores the picture's structure, so a camera time
+    // that is far apart (different days) outweighs it: similar clothes on
+    // another day are not the same shot. Best moments has its own time window.
+    final farApart =
+        !thresholds.partitionSamePeople &&
+        earlier.captureSource == CaptureSource.exif &&
+        current.captureSource == CaptureSource.exif &&
+        (current.capturedAt - earlier.capturedAt).abs() > peopleTierMaxGapMs;
+    if (byPeople && farApart) return PairMiss.timeApart;
+    linked = byPeople;
+  }
+  if (!linked && zoomTier && !oneMissAllowed) {
+    final histA = earlier.colorHistogram;
+    final histB = current.colorHistogram;
+    linked =
+        histA != null &&
+        histB != null &&
+        histogramDistance(histA, histB) <=
+            (bigZoom ? _bigZoomColour : 0.10) * relax &&
+        (a == null || b == null || layoutDistance(a, b) <= 0.30);
+  }
+  if (!linked &&
+      !oneMissAllowed &&
+      thresholds.partitionSamePeople &&
+      sameFaces &&
+      earlierFaces != null &&
+      earlierFaces >= 2 &&
+      earlierFaces <= 5 &&
+      (earlier.people?.isNotEmpty ?? false) &&
+      (current.people?.isNotEmpty ?? false) &&
+      a != null &&
+      b != null &&
+      distance <= thresholds.histHashDistance) {
+    final histA = earlier.colorHistogram;
+    final histB = current.colorHistogram;
+    linked =
+        histA != null &&
+        histB != null &&
+        layoutDistance(a, b) <= _nearSceneLayout &&
+        histogramDistance(histA, histB) <= _nearSceneColour * relax;
+  }
+  return linked ? null : PairMiss.notCloseEnough;
+}
+
+/// A plain-language reason why [a] and [b] were not grouped as the same shot
+/// under [thresholds], or null when they pass every check (so the group they
+/// would form was split by another photo).
+///
+/// This only explains; it never changes how photos are grouped. It reports the
+/// check [pairMiss] failed, the same one the grouping used.
+String? pairMissReason(
+  SimilarityCandidate a,
+  SimilarityCandidate b,
+  SimilarityThresholds thresholds,
+) {
+  if (thresholds.partitionSamePeople) {
+    a = a.asMainPeople();
+    b = b.asMainPeople();
+  }
+  final miss = pairMiss(a, b, thresholds);
+  switch (miss) {
+    case null:
+      return null;
+    case PairMiss.timeApart:
+      final minutes = ((a.capturedAt - b.capturedAt).abs() / 60000).round();
+      if (minutes >= 2 * 24 * 60) {
+        return 'They were taken about ${(minutes / (24 * 60)).round()} days '
+            'apart.';
+      }
+      if (minutes >= 120) {
+        return 'They were taken about ${(minutes / 60).round()} hours apart.';
+      }
+      return minutes >= 1
+          ? 'They were taken about $minutes minutes apart.'
+          : 'They were taken too far apart in time.';
+    case PairMiss.placeApart:
+      return 'They were taken in different places.';
+    case PairMiss.faceCount:
+      return 'One shows ${a.faceCount} people and the other ${b.faceCount}, '
+          'which is too different a number of faces.';
+    case PairMiss.composition:
+      return 'One is a different kind of people photo (one person, a pair or '
+          'a group) than the other.';
+    case PairMiss.personVsNone:
+      return 'One shows people and the other shows nobody.';
+    case PairMiss.document:
+      return 'One looks like a document, which only matches a near-identical '
+          'copy.';
+    case PairMiss.noClothing:
+      return 'The clothing of the people in one of them could not be read, so '
+          'only a near-identical shot would match.';
+    case PairMiss.framing:
+      final distance = hammingDistance(a.visualHash, b.visualHash);
+      return 'The framing and layout differ too much (difference $distance).';
+    case PairMiss.clothing:
+      final peopleA = a.people;
+      final peopleB = b.people;
+      if (peopleA == null || peopleB == null) {
+        return 'Someone in one photo has no match in clothing in the other.';
+      }
+      final baseLimit = _strictZoomLimit(
+        thresholds,
+        a,
+        b,
+        thresholds.maxSubjectDistance *
+            (thresholds.requireSamePeople ? _samePeopleLimitScale : 1.0),
+      );
+      final strictNow =
+          thresholds.strictPeople || _tightClothing(thresholds, a, b);
+      final limit = strictNow ? baseLimit : clothingLimitFor(a, b, baseLimit);
+      final (matched, total) = clothingMatchCount(peopleA, peopleB, limit);
+      final needed =
+          total -
+          (strictNow
+              ? (total >= 4 ? 1 : 0)
+              : clothingMissesAllowed(total, isPartlyReadCrowd(a, b)));
+      return 'Only $matched of the $total people read in one photo match '
+          'clothing in the other (at least $needed needed), so they may be '
+          'different people '
+          '(closest clothing differences ${_clothingNumbers(peopleA, peopleB)}; '
+          'whole-group outfit difference ${_outfitNumber(peopleA, peopleB)}; '
+          'limit ${limit.toStringAsFixed(2)}).';
+    case PairMiss.notCloseEnough:
+      final bits = hammingDistance(a.visualHash, b.visualHash);
+      final layoutA = a.colorLayout;
+      final layoutB = b.colorLayout;
+      final histA = a.colorHistogram;
+      final histB = b.colorHistogram;
+      final numbers = <String>[
+        'shape difference $bits',
+        if (layoutA != null && layoutB != null)
+          'layout ${layoutDistance(layoutA, layoutB).toStringAsFixed(2)}',
+        if (histA != null && histB != null)
+          'colour ${histogramDistance(histA, histB).toStringAsFixed(2)}',
+      ];
+      return 'Their colours and layout were not close enough overall '
+          '(${numbers.join(', ')}).';
+  }
 }

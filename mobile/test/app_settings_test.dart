@@ -33,7 +33,7 @@ void main() {
     expect(settings.showEvents, isTrue);
     expect(settings.documentMode, DocumentMode.leaveOut);
     expect(settings.timeMode, TimeMode.off);
-    expect(settings.contentFilter, ContentFilter.peopleAndScenery);
+    expect(settings.contentFilter, ContentFilter.peopleOnly);
     expect(settings.shotPeople, MatchLevel.balanced);
   });
 
@@ -147,7 +147,7 @@ void main() {
     );
     expect(
       AppSettings.fromJson({'contentFilter': 'x'}).contentFilter,
-      ContentFilter.peopleAndScenery,
+      ContentFilter.peopleOnly,
     );
   });
 
@@ -194,7 +194,7 @@ void main() {
 
   test('an old saved "All photos" moves to the new default once', () {
     final old = AppSettings.fromJson({'contentFilter': 'everything'});
-    expect(old.contentFilter, ContentFilter.peopleAndScenery);
+    expect(old.contentFilter, ContentFilter.peopleOnly);
 
     final chosen = AppSettings.fromJson(
       const AppSettings(contentFilter: ContentFilter.everything).toJson(),

@@ -822,17 +822,78 @@ void main() {
         ], thresholds: thresholds),
         hasLength(1),
       );
-      // The main person matches but the second person changed clothes.
+      // Both people changed clothes.
       expect(
         clusterSimilar([
           crowd('a', [bin(48), bin(10)]),
-          crowd('b', [bin(48), bin(1)]),
+          crowd('b', [bin(1), bin(2)]),
         ], thresholds: thresholds),
         isEmpty,
       );
     });
 
-    test('one mismatched person in a crowd of four or more is tolerated', () {
+    SimilarityCandidate framed(String name, int hash, List<List<double>> p) =>
+        SimilarityCandidate(
+          visualHash: hash,
+          capturedAt: 0,
+          captureSource: CaptureSource.unknown,
+          tieBreaker: name,
+          faceCount: p.length,
+          colorLayout: flat(108, 0.5),
+          personColors: p,
+        );
+
+    test('Best shots: nearly the same frame links with one clothing miss', () {
+      final thresholds = SimilarityThresholds.forLevel(MatchLevel.balanced);
+      final a = framed('a', 0, [bin(48), bin(10)]);
+      final b = framed('b', 0, [bin(48), bin(1)]);
+      expect(pairMiss(a, b, thresholds), isNull);
+      expect(clusterSimilar([a, b], thresholds: thresholds), hasLength(1));
+      // A different frame is still held to the full clothing match.
+      final far = framed('far', _bits(30), [bin(48), bin(1)]);
+      expect(pairMiss(a, far, thresholds), isNotNull);
+      // Both people changed, or a different number of people: apart.
+      expect(
+        pairMiss(a, framed('c', 0, [bin(1), bin(2)]), thresholds),
+        PairMiss.clothing,
+      );
+      expect(
+        pairMiss(a, framed('d', 0, [bin(48), bin(1), bin(3)]), thresholds),
+        isNotNull,
+      );
+      // Best moments allows it too, for the same nearly identical frame only,
+      // and only with three or more people (a pair needs both to match).
+      final moments = SimilarityThresholds.moments();
+      expect(moments.sceneOverridesClothing, isTrue);
+      expect(pairMiss(a, b, moments), PairMiss.clothing);
+      final t1 = framed('t1', 0, [bin(48), bin(10), bin(20)]);
+      final t2 = framed('t2', 0, [bin(48), bin(10), bin(1)]);
+      expect(pairMiss(t1, t2, moments), isNull);
+      expect(pairMiss(t1, framed('t3', _bits(30), [bin(48), bin(10), bin(1)]), moments), isNotNull);
+      expect(
+        pairMiss(a, framed('c', 0, [bin(1), bin(2)]), moments),
+        PairMiss.clothing,
+      );
+    });
+
+    test('Best shots same people: a pair with one different person stays apart', () {
+      final strict = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        samePeople: true,
+      );
+      // Same backdrop and frame, but one of the two people is someone else.
+      final a = framed('a', 0, [bin(48), bin(10)]);
+      final b = framed('b', 0, [bin(48), bin(1)]);
+      expect(pairMiss(a, b, strict), PairMiss.clothing);
+      // A trio in the same frame may lose one person who moved.
+      final t1 = framed('t1', 0, [bin(48), bin(10), bin(20)]);
+      final t2 = framed('t2', 0, [bin(48), bin(10), bin(1)]);
+      expect(pairMiss(t1, t2, strict), isNull);
+      // Best moments holds a pair to the same rule.
+      expect(pairMiss(a, b, SimilarityThresholds.moments()), PairMiss.clothing);
+    });
+
+    test('one mismatched person in a group of three or more is tolerated', () {
       final thresholds = SimilarityThresholds.forLevel(MatchLevel.balanced);
       expect(
         clusterSimilar([
@@ -849,11 +910,19 @@ void main() {
         ], thresholds: thresholds),
         isEmpty,
       );
-      // A trio has no spare: one changed outfit separates it.
+      // A trio may lose one: a person moved or was hidden.
       expect(
         clusterSimilar([
           crowd('a', [bin(48), bin(10), bin(20)]),
           crowd('b', [bin(48), bin(10), bin(1)]),
+        ], thresholds: thresholds),
+        hasLength(1),
+      );
+      // Two of three changed clothes: not the same people.
+      expect(
+        clusterSimilar([
+          crowd('a', [bin(48), bin(10), bin(20)]),
+          crowd('b', [bin(48), bin(1), bin(2)]),
         ], thresholds: thresholds),
         isEmpty,
       );
@@ -885,10 +954,22 @@ void main() {
       expect(clothingConflict([bin(48)], [bin(1)], 0.18), isTrue);
     });
 
-    test('clothingConflict: a trio must match, a crowd may miss one', () {
+    test('clothingConflict: a pair must match, a group may miss one', () {
+      expect(
+        clothingConflict([bin(1), bin(48)], [bin(1), bin(2)], 0.18),
+        isTrue,
+      );
       expect(
         clothingConflict(
           [bin(1), bin(2), bin(48)],
+          [bin(1), bin(2), bin(3)],
+          0.18,
+        ),
+        isFalse,
+      );
+      expect(
+        clothingConflict(
+          [bin(1), bin(30), bin(48)],
           [bin(1), bin(2), bin(3)],
           0.18,
         ),
@@ -902,6 +983,141 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test('a crowd of partly read people needs only one to match', () {
+      SimilarityCandidate seen(List<List<double>> people, {double? area}) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: 'x',
+            faceCount: 8,
+            personColors: people,
+            largestFaceArea: area,
+          );
+      final first = seen([bin(1), bin(2), bin(3), bin(4)]);
+      expect(
+        peopleClothingConflict(
+          first,
+          seen([bin(1), bin(2), bin(40), bin(48)]),
+          0.18,
+        ),
+        isFalse,
+      );
+      // One of the four read people is still there: the same crowd.
+      expect(
+        peopleClothingConflict(
+          first,
+          seen([bin(1), bin(41), bin(42), bin(43)]),
+          0.18,
+        ),
+        isFalse,
+      );
+      // None of them: a different crowd.
+      expect(
+        peopleClothingConflict(
+          first,
+          seen([bin(40), bin(41), bin(42), bin(43)]),
+          0.18,
+        ),
+        isTrue,
+      );
+      expect(clothingMatchCount([bin(1), bin(2)], [bin(1), bin(9)], 0.18), (1, 2));
+    });
+
+    test('Best shots: a pair is never grouped with a trio', () {
+      List<double> hist() => [
+        1,
+        for (var i = 1; i < colorHistogramBins; i++) 0,
+      ];
+      SimilarityCandidate shot(String name, List<int> clothes) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: hist(),
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: clothes.length,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      final thresholds = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        samePeople: true,
+      );
+      // Everyone in the pair is also in the trio, but the trio has someone else.
+      final mixed = [shot('pair', [1, 2]), shot('trio', [1, 2, 3])];
+      expect(clusterSimilar(mixed, thresholds: thresholds), isEmpty);
+      // The same number of people still groups.
+      final same = [shot('a', [1, 2, 3]), shot('b', [1, 2, 3])];
+      expect(clusterSimilar(same, thresholds: thresholds), hasLength(1));
+    });
+
+    test('Best shots keeps the plain clothing test; Best moments does not', () {
+      SimilarityCandidate seen(List<List<double>> people) => SimilarityCandidate(
+        visualHash: 0,
+        capturedAt: 0,
+        captureSource: CaptureSource.unknown,
+        tieBreaker: 'x',
+        faceCount: 8,
+        personColors: people,
+      );
+      final first = seen([bin(1), bin(2), bin(3), bin(4)]);
+      // A partly read crowd with one person in common: the looser test says
+      // the same crowd, the strict one says different people.
+      final other = seen([bin(1), bin(41), bin(42), bin(43)]);
+      expect(peopleClothingConflict(first, other, 0.18), isFalse);
+      expect(peopleClothingConflict(first, other, 0.18, strict: true), isTrue);
+      expect(
+        SimilarityThresholds.forLevel(MatchLevel.balanced, samePeople: true)
+            .strictPeople,
+        isTrue,
+      );
+      expect(SimilarityThresholds.moments().strictPeople, isFalse);
+      // From four people one may be missing, even in the strict test.
+      expect(
+        peopleClothingConflict(
+          first,
+          seen([bin(1), bin(2), bin(3), bin(41)]),
+          0.18,
+          strict: true,
+        ),
+        isFalse,
+      );
+      // A trio must match fully.
+      expect(
+        peopleClothingConflict(
+          seen([bin(1), bin(2), bin(3)]),
+          seen([bin(1), bin(2), bin(41)]),
+          0.18,
+          strict: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('small faces relax the clothing limit, big faces do not', () {
+      List<double> mix(double first) => [
+        for (var k = 0; k < colorHistogramBins; k++)
+          k == 1 ? first : (k == 2 ? 1 - first : 0.0),
+      ];
+      SimilarityCandidate pair(List<double> outfit, double area) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: 'x',
+            faceCount: 1,
+            personColors: [outfit],
+            largestFaceArea: area,
+          );
+      // Colours that differ by about 0.13: a match for small noisy faces,
+      // a mismatch for big clear ones under the stricter limit of 0.117.
+      final a = mix(1.0);
+      final b = mix(0.75);
+      expect(peopleClothingConflict(pair(a, 0.005), pair(b, 0.005), 0.117), isFalse);
+      expect(peopleClothingConflict(pair(a, 0.05), pair(b, 0.05), 0.117), isTrue);
     });
 
     test('shared background colours cancel out of a person\'s clothing', () {
@@ -1240,6 +1456,844 @@ void main() {
       expect(clusters.single.members, hasLength(14));
     });
 
+    test('Best moments: one person who moved does not split a moment', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate pair(String name, List<int> clothes, int hash) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: clothes.length,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      // Consecutive photos of three people: one person's clothing read changed.
+      final moved = [
+        pair('13a', [48, 10, 20], 0),
+        pair('13b', [48, 10, 20], _bits(3)),
+        pair('14a', [48, 10, 1], _bits(6)),
+        pair('14b', [48, 10, 1], _bits(6)),
+      ];
+      expect(
+        _names(
+          moved,
+          clusterSimilar(moved, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['13a', '13b', '14a', '14b'],
+        ],
+      );
+      // Both people changed: a different pair.
+      final other = [
+        pair('p', [48, 10], 0),
+        pair('q', [1, 2], 0),
+      ];
+      expect(
+        clusterSimilar(other, thresholds: SimilarityThresholds.moments()),
+        isEmpty,
+      );
+      // One of two people is someone else: a different pair, not a moved one.
+      final oneNew = [
+        pair('p', [48, 10], 0),
+        pair('q', [48, 1], 0),
+      ];
+      expect(
+        clusterSimilar(oneNew, thresholds: SimilarityThresholds.moments()),
+        isEmpty,
+      );
+    });
+
+    test('Best moments: crowds and pairs need the same scene, not only clothing',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      // Colours of a scene: a mix of two bins, so t sets how far from t = 0.
+      List<double> scene(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      SimilarityCandidate shot(
+        String name,
+        int faces,
+        int hash,
+        double t,
+        List<int> clothes,
+      ) => SimilarityCandidate(
+        visualHash: hash,
+        capturedAt: 0,
+        captureSource: CaptureSource.unknown,
+        tieBreaker: name,
+        colorHistogram: scene(t),
+        colorLayout: List<double>.filled(12, 0.5),
+        faceCount: faces,
+        personColors: [for (final c in clothes) bin(c)],
+      );
+      final moments = SimilarityThresholds.moments();
+      // a-b and b-c are alike pictures; a and c are not alike in colour.
+      for (final faces in [8, 2]) {
+        final clothes = faces == 8 ? [1, 2, 3, 4] : [48, 10];
+        final far = [
+          shot('a', faces, 0, 0.0, clothes),
+          shot('b', faces, _bits(14), 0.15, clothes),
+          shot('c', faces, _bits(28), 0.30, clothes),
+        ];
+        expect(
+          clusterSimilar(far, thresholds: moments).every(
+            (cluster) => cluster.members.length < 3,
+          ),
+          isTrue,
+          reason: '$faces faces, different scenes',
+        );
+        expect(
+          splitReason(far[0], far[2], moments),
+          contains('different background'),
+          reason: '$faces faces, the scan details say why',
+        );
+        final near = [
+          shot('a', faces, 0, 0.0, clothes),
+          shot('b', faces, _bits(14), 0.08, clothes),
+          shot('c', faces, _bits(28), 0.12, clothes),
+        ];
+        expect(
+          _names(near, clusterSimilar(near, thresholds: moments)),
+          [
+            ['a', 'b', 'c'],
+          ],
+          reason: '$faces faces, same scene',
+        );
+      }
+      // Mostly the same background (colour difference 0.13 between a and c):
+      // the parts are joined again because b links a and c and everyone
+      // matches. A crowd keeps the stricter scene test.
+      final mid = [
+        shot('a', 3, 0, 0.0, [48, 10, 20]),
+        shot('b', 3, _bits(14), 0.12, [48, 10, 20]),
+        shot('c', 3, _bits(28), 0.25, [48, 10, 20]),
+      ];
+      expect(_names(mid, clusterSimilar(mid, thresholds: moments)), [
+        ['a', 'b', 'c'],
+      ]);
+    });
+
+    test('Best shots and Best moments rules are kept apart', () {
+      // Every Best moments only rule is behind partitionSamePeople, every
+      // "Same people only" rule behind strictPeople.
+      for (final level in MatchLevel.values) {
+        for (final same in [false, true]) {
+          final shots = SimilarityThresholds.forLevel(level, samePeople: same);
+          expect(shots.partitionSamePeople, isFalse, reason: '$level $same');
+          expect(shots.strictPeople, same, reason: '$level $same');
+        }
+      }
+      final moments = SimilarityThresholds.moments();
+      expect(moments.partitionSamePeople, isTrue);
+      expect(moments.strictPeople, isFalse);
+      expect(moments.exactFacesUpTo, 3);
+      expect(
+        SimilarityThresholds.forLevel(MatchLevel.balanced, samePeople: true)
+            .exactFacesUpTo,
+        4,
+      );
+      expect(
+        SimilarityThresholds.forLevel(MatchLevel.balanced).exactFacesUpTo,
+        0,
+      );
+    });
+
+    test('Best moments: small groups get the plain clothing test, crowds not',
+        () {
+      List<double> mix(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(String name, int faces, List<double> first) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: faces,
+            largestFaceArea: 0.01,
+            personColors: [first, bin(40), bin(41), bin(42)].take(
+              faces > 4 ? 4 : faces,
+            ).toList(),
+          );
+      // The first person's colours differ by about 0.30: inside the relaxed
+      // limit for small faces (0.35), outside the plain one (0.25).
+      final near = mix(0.51);
+      final moments = SimilarityThresholds.moments();
+      final pairA = shot('a', 2, mix(0));
+      final pairB = shot('b', 2, near);
+      expect(pairMiss(pairA, pairB, moments), PairMiss.clothing);
+      // Best shots without "Same people only" keeps the relaxed test.
+      expect(
+        pairMiss(pairA, pairB, SimilarityThresholds.forLevel(MatchLevel.balanced)),
+        isNull,
+      );
+      // A crowd (six or more faces) keeps the relaxed test in Best moments.
+      expect(pairMiss(shot('c', 8, mix(0)), shot('d', 8, near), moments), isNull);
+    });
+
+    test('Best moments: one person at different zooms stays one moment', () {
+      List<double> mix(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      SimilarityCandidate portrait(String name, int hash, double t) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 1,
+            personColors: [mix(t)],
+          );
+      // a-b and b-c are alike and wear alike colours; the clothing read of a
+      // and c differs by about 0.29 (over the 0.25 limit) as the zoom drifts.
+      final shots = [
+        portrait('a', 0, 0.0),
+        portrait('b', _bits(14), 0.25),
+        portrait('c', _bits(28), 0.5),
+      ];
+      expect(
+        _names(
+          shots,
+          clusterSimilar(shots, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['a', 'b', 'c'],
+        ],
+      );
+      // Best shots with "Same people only" still keeps a and c apart.
+      final shotsClusters = clusterSimilar(
+        shots,
+        thresholds: SimilarityThresholds.forLevel(
+          MatchLevel.balanced,
+          samePeople: true,
+        ),
+      );
+      expect(
+        shotsClusters.every((cluster) => cluster.members.length < 3),
+        isTrue,
+      );
+    });
+
+    test('Best moments: a pair is never grouped with a trio', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(String name, List<int> clothes) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: clothes.length,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      // The same two adults, plus a child in the second photo.
+      final pairAndTrio = [shot('pair', [48, 10]), shot('trio', [48, 10, 20])];
+      expect(
+        clusterSimilar(pairAndTrio, thresholds: SimilarityThresholds.moments()),
+        isEmpty,
+      );
+    });
+
+    test('Best moments: the same people at a different zoom link', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(
+        String name,
+        List<int> clothes,
+        int hash,
+        double area,
+      ) => SimilarityCandidate(
+        visualHash: hash,
+        capturedAt: 0,
+        captureSource: CaptureSource.unknown,
+        tieBreaker: name,
+        colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+        colorLayout: List<double>.filled(12, 0.5),
+        faceCount: clothes.length,
+        largestFaceArea: area,
+        personColors: [for (final c in clothes) bin(c)],
+      );
+      final moments = SimilarityThresholds.moments();
+      final wide = shot('wide', [48, 10], 0, 0.006);
+      final close = shot('close', [48, 10], _bits(40), 0.038);
+      expect(pairMiss(wide, close, moments), isNull);
+      // Similar size faces and a very different structure: not the same shot.
+      expect(
+        pairMiss(wide, shot('other', [48, 10], _bits(40), 0.007), moments),
+        isNotNull,
+      );
+      // A different pair at a different zoom stays apart.
+      expect(
+        pairMiss(wide, shot('new', [1, 2], _bits(40), 0.038), moments),
+        isNotNull,
+      );
+    });
+
+    test('Best shots, same people only: the same pair at two zooms still links',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      List<double> mix(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      SimilarityCandidate pair(String name, double t, double? area) =>
+          SimilarityCandidate(
+            visualHash: name == 'a' ? 0 : _bits(8),
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 2,
+            largestFaceArea: area,
+            personColors: [mix(t), bin(10)],
+          );
+      final strict = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        samePeople: true,
+      );
+      // One person reads 0.13 apart (limit 0.12 with "Same people only").
+      expect(pairMiss(pair('a', 0, 0.024), pair('b', 0.25, 0.012), strict), isNull);
+      // A different person (far from the limit) is still different.
+      expect(
+        pairMiss(pair('a', 0, 0.024), pair('b', 0.6, 0.012), strict),
+        PairMiss.clothing,
+      );
+    });
+
+    test('Best shots, same people only: the same outfits with hidden clothing link', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      List<double> two(int x, int y) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == x || k == y ? 0.5 : 0.0,
+      ];
+      // One person reads 0.16 apart from bin(12), but the pair's outfit together
+      // differs by only about 0.08.
+      List<double> blend(int x, int y, double w) => [
+        for (var k = 0; k < colorHistogramBins; k++)
+          k == x ? w : (k == y ? 1 - w : 0.0),
+      ];
+      SimilarityCandidate photo(String name, int faces, List<List<double>> colours) =>
+          SimilarityCandidate(
+            visualHash: name == 'a' ? 0 : _bits(8),
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: faces,
+            largestFaceArea: 0.02,
+            personColors: colours,
+          );
+      final strict = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        samePeople: true,
+      );
+      final a = photo('a', 4, [bin(10), bin(11), bin(12), bin(13)]);
+      // Two people match one by one; the other two read half-hidden, but the
+      // outfits taken together are the same.
+      final hidden = photo('b', 4, [bin(10), bin(11), two(12, 13), two(12, 13)]);
+      expect(pairMiss(a, hidden, strict), isNull);
+      // Two people match, and the other two are really different clothes.
+      final different = photo('b', 4, [bin(10), bin(11), bin(14), bin(15)]);
+      expect(pairMiss(a, different, strict), PairMiss.clothing);
+      // A couple: one matches, and together the outfit is the same.
+      final pairA = photo('a', 2, [bin(10), bin(12)]);
+      final pairB = photo('b', 2, [bin(10), blend(12, 13, 0.7)]);
+      expect(pairMiss(pairA, pairB, strict), isNull);
+      // One person the same, the partner in clearly different clothes.
+      final otherPartner = photo('b', 2, [bin(10), bin(15)]);
+      expect(pairMiss(pairA, otherPartner, strict), PairMiss.clothing);
+    });
+
+    test('Best moments: a wide shot against a close-up gets more room', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      List<double> mix(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      SimilarityCandidate shot(
+        String name,
+        double clothesT,
+        double sceneT,
+        double area,
+      ) => SimilarityCandidate(
+        visualHash: name == 'wide' ? 0 : _bits(40),
+        capturedAt: 0,
+        captureSource: CaptureSource.unknown,
+        tieBreaker: name,
+        colorHistogram: mix(sceneT),
+        colorLayout: List<double>.filled(12, 0.5),
+        faceCount: 2,
+        largestFaceArea: area,
+        personColors: [mix(clothesT), bin(10)],
+      );
+      final moments = SimilarityThresholds.moments();
+      final wide = shot('wide', 0, 0, 0.006);
+      // Six times the face size: colour 0.15 and clothing 0.30 are allowed.
+      expect(pairMiss(wide, shot('close', 0.51, 0.28, 0.038), moments), isNull);
+      // Only two and a half times: the plain limits (0.10 and 0.25) apply.
+      expect(
+        pairMiss(wide, shot('near', 0.51, 0.28, 0.015), moments),
+        isNotNull,
+      );
+      // Six times the size but a different pair: still apart.
+      final other = SimilarityCandidate(
+        visualHash: _bits(40),
+        capturedAt: 0,
+        captureSource: CaptureSource.unknown,
+        tieBreaker: 'other',
+        colorHistogram: mix(0.28),
+        colorLayout: List<double>.filled(12, 0.5),
+        faceCount: 2,
+        largestFaceArea: 0.038,
+        personColors: [bin(1), bin(2)],
+      );
+      expect(pairMiss(wide, other, moments), isNotNull);
+    });
+
+    test('Best moments: a tighter crop with one fewer face still links', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(
+        String name,
+        List<int> clothes,
+        int hash,
+        double layout,
+      ) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, layout),
+            faceCount: clothes.length,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      // Same background and colours, the crop is tighter and one person left
+      // the frame; everyone in the tighter shot is in the wider one.
+      final crop = [
+        shot('wide', [48, 10, 20, 5], 0, 0.5),
+        shot('tight', [48, 10, 20], _bits(27), 0.61),
+      ];
+      expect(
+        _names(
+          crop,
+          clusterSimilar(crop, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['tight', 'wide'],
+        ],
+      );
+      // Two people in the tighter shot are not in the wider one: not the same group.
+      final other = [
+        shot('wide', [48, 10, 20, 5], 0, 0.5),
+        shot('tight', [48, 40, 33], _bits(27), 0.61),
+      ];
+      expect(
+        clusterSimilar(other, thresholds: SimilarityThresholds.moments()),
+        isEmpty,
+      );
+    });
+
+    test('Best moments: a tight crop two faces short stays with the wider shots',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(String name, List<int> clothes, int hash) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: clothes.length,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      // The 4-face shot links to both; the 3-face and 5-face shots differ by
+      // two faces but everyone in the 3-face shot is in the 5-face one.
+      final scene = [
+        shot('five', [48, 10, 20, 5], 0),
+        shot('four', [48, 10, 20, 5], _bits(6)),
+        shot('three', [48, 10, 20], _bits(12)),
+      ];
+      expect(
+        _names(
+          scene,
+          clusterSimilar(scene, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['five', 'four', 'three'],
+        ],
+      );
+    });
+
+    test('Best moments: crowd photos with different people read stay together',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate crowd(String name, List<int> clothes) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 8,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      // a-b share one person, b-c share one, a and c share nobody: the four
+      // faces read from a big group are a different four each time.
+      final party = [
+        crowd('a', [1, 2, 3, 4]),
+        crowd('b', [1, 5, 6, 7]),
+        crowd('c', [7, 8, 9, 10]),
+      ];
+      expect(
+        _names(
+          party,
+          clusterSimilar(party, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['a', 'b', 'c'],
+        ],
+      );
+    });
+
+    test('Best shots: a chain of crowd photos with different people stays apart',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(String name, List<int> clothes) =>
+          SimilarityCandidate(
+            visualHash: 0,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 8,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      final thresholds = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        samePeople: true,
+      );
+      // a and c share nobody, so Best shots does not put all three together.
+      final party = [
+        shot('a', [1, 2, 3, 4]),
+        shot('b', [1, 5, 6, 7]),
+        shot('c', [7, 8, 9, 10]),
+      ];
+      final clusters = clusterSimilar(party, thresholds: thresholds);
+      expect(
+        clusters.any((cluster) => cluster.members.length == 3),
+        isFalse,
+      );
+    });
+
+    test('Best moments: a chain of look-alikes cannot join different people',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate trio(
+        String name,
+        List<int> clothes, {
+        int? faces,
+        int hash = 0,
+      }) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: faces ?? clothes.length,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      // a-b and b-c each differ by one person, so both link, but a and c
+      // share only one of three: they are different groups of people.
+      final chain = [
+        trio('a', [48, 10, 20]),
+        trio('b', [48, 10, 1], hash: _bits(8)),
+        trio('c', [48, 1, 2], hash: _bits(8) | (0xFF << 8)),
+      ];
+      expect(
+        _names(
+          chain,
+          clusterSimilar(chain, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['a', 'b'],
+        ],
+      );
+      // The same shot twice is one unit: a third photo that matches only one
+      // of them cannot part them.
+      final burst = [
+        trio('a1', [48, 10, 20]),
+        trio('a2', [48, 10, 1]),
+        trio('x', [48, 1, 2], hash: _bits(6)),
+      ];
+      expect(
+        _names(
+          burst,
+          clusterSimilar(burst, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['a1', 'a2', 'x'],
+        ],
+      );
+      // Photos that match each other stay together, however many there are.
+      final same = [
+        for (final name in ['p', 'q', 'r', 's', 't'])
+          trio(name, [48, 10, 20]),
+      ];
+      expect(
+        _names(
+          same,
+          clusterSimilar(same, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['p', 'q', 'r', 's', 't'],
+        ],
+      );
+      // A few people in one photo and a crowd in the other are not one moment.
+      final crowd = [
+        trio('few', [48, 10, 20]),
+        trio('many', [48, 10, 20, 30], faces: 8),
+      ];
+      expect(
+        clusterSimilar(crowd, thresholds: SimilarityThresholds.moments()),
+        isEmpty,
+      );
+    });
+
+    test('Best moments: the same scene a little off in colour, the same people',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      List<double> scene(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      SimilarityCandidate pair(String name, int hash, double t) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: scene(t),
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 2,
+            personColors: [bin(48), bin(10)],
+          );
+      final moments = SimilarityThresholds.moments();
+      // Colour difference 0.11 (just over the 0.10 colour link), same layout,
+      // same people: one scene.
+      expect(pairMiss(pair('a', 0, 0), pair('b', _bits(26), 0.21), moments), isNull);
+      // A clearly different colour profile is not.
+      expect(
+        pairMiss(pair('a', 0, 0), pair('c', _bits(26), 0.30), moments),
+        PairMiss.notCloseEnough,
+      );
+    });
+
+    test('Best moments: a far-away or cut-off person is not counted', () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate shot(
+        String name,
+        int hash, {
+        required int faces,
+        required List<List<double>> colours,
+        int? mainFaces,
+        List<List<double>>? mainColours,
+      }) => SimilarityCandidate(
+        visualHash: hash,
+        capturedAt: 0,
+        captureSource: CaptureSource.unknown,
+        tieBreaker: name,
+        colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+        colorLayout: List<double>.filled(12, 0.5),
+        faceCount: faces,
+        personColors: colours,
+        largestFaceArea: 0.02,
+        mainFaceCount: mainFaces,
+        mainPeople: mainColours,
+      );
+      final moments = SimilarityThresholds.moments();
+      final two = shot('a', 0, faces: 2, colours: [bin(10), bin(20)]);
+      // Two girls plus someone far away (a third, differently dressed face).
+      final withBystander = shot(
+        'b',
+        _bits(8),
+        faces: 3,
+        colours: [bin(10), bin(20), bin(40)],
+        mainFaces: 2,
+        mainColours: [bin(10), bin(20)],
+      );
+      expect(pairMiss(two, withBystander, moments), isNull);
+      // Without the main-people reading, three faces against two is a
+      // different group.
+      final unmeasured = shot(
+        'c',
+        _bits(8),
+        faces: 3,
+        colours: [bin(10), bin(20), bin(40)],
+      );
+      expect(pairMiss(two, unmeasured, moments), isNotNull);
+      // A main person who really differs still keeps them apart.
+      final otherGirl = shot(
+        'd',
+        _bits(8),
+        faces: 3,
+        colours: [bin(10), bin(30), bin(40)],
+        mainFaces: 2,
+        mainColours: [bin(10), bin(30)],
+      );
+      expect(pairMiss(two, otherGirl, moments), PairMiss.clothing);
+      // Best shots does not use the main-people reading at all.
+      expect(
+        pairMiss(
+          two,
+          withBystander,
+          SimilarityThresholds.forLevel(MatchLevel.balanced, samePeople: true),
+        ),
+        isNotNull,
+      );
+      // And the grouping itself joins the two moments' photos.
+      expect(
+        clusterSimilar([two, withBystander], thresholds: moments),
+        hasLength(1),
+      );
+    });
+
+    test('Best moments: four people in nearly the same frame need half to match',
+        () {
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate four(String name, int hash, List<int> clothes) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 4,
+            personColors: [for (final c in clothes) bin(c)],
+          );
+      final moments = SimilarityThresholds.moments();
+      final a = four('a', 0, [48, 10, 20, 30]);
+      // A balloon hides two people's clothing: two of four still match.
+      expect(pairMiss(a, four('b', _bits(20), [48, 10, 1, 2]), moments), isNull);
+      // One of four matching is a different group of people.
+      expect(
+        pairMiss(a, four('c', _bits(20), [48, 1, 2, 3]), moments),
+        PairMiss.clothing,
+      );
+      // A different frame (shape difference above 26) keeps the full test.
+      expect(
+        pairMiss(a, four('d', _bits(30), [48, 10, 1, 2]), moments),
+        isNotNull,
+      );
+      // Best shots keeps its own rule.
+      expect(
+        pairMiss(
+          a,
+          four('e', _bits(20), [48, 10, 1, 2]),
+          SimilarityThresholds.forLevel(MatchLevel.balanced, samePeople: true),
+        ),
+        isNotNull,
+      );
+    });
+
+    test('Best moments: a clothing difference just over the limit still joins parts',
+        () {
+      List<double> mix(double t) => [
+        1 - t,
+        t,
+        for (var i = 2; i < colorHistogramBins; i++) 0.0,
+      ];
+      List<double> bin(int index) => [
+        for (var k = 0; k < colorHistogramBins; k++) k == index ? 1.0 : 0.0,
+      ];
+      SimilarityCandidate pair(String name, int hash, double t) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: 0,
+            captureSource: CaptureSource.unknown,
+            tieBreaker: name,
+            colorHistogram: [1, for (var i = 1; i < colorHistogramBins; i++) 0],
+            colorLayout: List<double>.filled(12, 0.5),
+            faceCount: 2,
+            personColors: [mix(t), bin(40)],
+          );
+      // a-b and b-c match; a-c differ by 0.26 in one person's clothing (limit
+      // 0.25), so the same-people check parts them. Joining uses 0.30.
+      final trio = [
+        pair('a', 0, 0.0),
+        pair('b', _bits(8), 0.22),
+        pair('c', _bits(16), 0.45),
+      ];
+      expect(
+        pairMiss(trio[0], trio[2], SimilarityThresholds.moments()),
+        PairMiss.clothing,
+      );
+      expect(
+        _names(
+          trio,
+          clusterSimilar(trio, thresholds: SimilarityThresholds.moments()),
+        ),
+        [
+          ['a', 'b', 'c'],
+        ],
+      );
+    });
+
     test('moments keep groups looser than best shots', () {
       expect(
         SimilarityThresholds.moments().splitShare,
@@ -1397,6 +2451,69 @@ void main() {
       // Different clothes: never the same person.
       final other = [person('a', 0, 0.5, 5), person('b', _bits(44), 0.7, 40)];
       expect(clusterSimilar(other, thresholds: thresholds), isEmpty);
+    });
+
+    test('similar clothes on another day are not grouped by clothing alone', () {
+      SimilarityCandidate person(String name, int hash, int hours, int source) =>
+          SimilarityCandidate(
+            visualHash: hash,
+            capturedAt: _t0 + hours * 3600 * 1000,
+            captureSource: source,
+            tieBreaker: name,
+            colorLayout: flat(0.5),
+            colorHistogram: bin(10),
+            faceCount: 1,
+            personColors: [bin(5)],
+          );
+      final thresholds = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        timeMode: TimeMode.off,
+      );
+      // Structure far apart, same clothing colours: grouped within a day...
+      final sameDay = [
+        person('a', 0, 0, CaptureSource.exif),
+        person('b', _bits(44), 2, CaptureSource.exif),
+      ];
+      expect(clusterSimilar(sameDay, thresholds: thresholds), hasLength(1));
+      // ...but not 19 days apart.
+      final days = [
+        person('a', 0, 0, CaptureSource.exif),
+        person('b', _bits(44), 19 * 24, CaptureSource.exif),
+      ];
+      expect(clusterSimilar(days, thresholds: thresholds), isEmpty);
+      // A file date is not trusted: nothing changes without a camera time.
+      final noTime = [
+        person('a', 0, 0, CaptureSource.unknown),
+        person('b', _bits(44), 19 * 24, CaptureSource.unknown),
+      ];
+      expect(clusterSimilar(noTime, thresholds: thresholds), hasLength(1));
+      // Near-identical pictures still group across days (a reshoot).
+      final reshoot = [
+        person('a', 0, 0, CaptureSource.exif),
+        person('b', _bits(2), 19 * 24, CaptureSource.exif),
+      ];
+      expect(clusterSimilar(reshoot, thresholds: thresholds), hasLength(1));
+    });
+
+    test('the reason names days when the photos are far apart', () {
+      SimilarityCandidate at(String name, int hours) => SimilarityCandidate(
+        visualHash: name == 'a' ? 0 : _bits(44),
+        capturedAt: _t0 + hours * 3600 * 1000,
+        captureSource: CaptureSource.exif,
+        tieBreaker: name,
+        colorLayout: flat(0.5),
+        colorHistogram: bin(10),
+        faceCount: 1,
+        personColors: [bin(5)],
+      );
+      final thresholds = SimilarityThresholds.forLevel(
+        MatchLevel.balanced,
+        timeMode: TimeMode.off,
+      );
+      expect(
+        pairMissReason(at('a', 0), at('b', 19 * 24), thresholds),
+        'They were taken about 19 days apart.',
+      );
     });
 
     test('a photo with no clothing colours only joins a near-identical shot', () {

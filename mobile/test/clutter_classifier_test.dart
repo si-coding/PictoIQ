@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pictoiq_mobile/features/photos/clutter/clutter_classifier.dart';
 import 'package:pictoiq_mobile/features/photos/duplicates/folder_duplicate_scanner.dart';
+import 'package:pictoiq_mobile/shared/photo_content.dart';
 import 'package:pictoiq_mobile/shared/shot_ranking.dart';
 
 FolderScanPhoto _photo(
@@ -12,6 +13,8 @@ FolderScanPhoto _photo(
   double highlightClip = 0,
   double megapixels = 12,
   int faces = 0,
+  double? largestFaceArea,
+  List<PhotoLabel>? labels,
   bool document = false,
   int size = 1000,
   bool withFeatures = true,
@@ -36,8 +39,10 @@ FolderScanPhoto _photo(
             shadowClip: shadowClip,
           ),
           megapixels: megapixels,
+          labels: labels,
           faces: FaceSignals(
             count: faces,
+            largestFaceArea: largestFaceArea,
             eyesOpenMin: null,
             smileAverage: null,
           ),
@@ -170,6 +175,66 @@ void main() {
 
     test('returns nothing for a clean folder', () {
       expect(findClutter([_photo('a.jpg'), _photo('b.jpg')]), isEmpty);
+    });
+  });
+
+  group('party photos with small faces', () {
+    const roomLabels = [
+      PhotoLabel('Table', 0.9),
+      PhotoLabel('Furniture', 0.85),
+      PhotoLabel('Tableware', 0.7),
+      PhotoLabel('Party', 0.6),
+    ];
+
+    test('a room full of small faces is not an object photo', () {
+      final party = _photo(
+        'party.jpg',
+        faces: 4,
+        largestFaceArea: 0.0008, // all faces tiny, none prominent
+        labels: roomLabels,
+      );
+      expect(clutterKindOf(party), isNull);
+    });
+
+    test('two small faces are enough', () {
+      final group = _photo(
+        'group.jpg',
+        faces: 2,
+        largestFaceArea: 0.0005,
+        labels: roomLabels,
+      );
+      expect(clutterKindOf(group), isNull);
+    });
+
+    test('one tiny far-away face behind a slide is still a screen photo', () {
+      final talk = _photo(
+        'talk.jpg',
+        faces: 1,
+        largestFaceArea: 0.0004,
+        labels: const [
+          PhotoLabel('Projection screen', 0.9),
+          PhotoLabel('Presentation', 0.8),
+        ],
+      );
+      expect(clutterKindOf(talk), ClutterKind.screenOrObject);
+    });
+
+    test('a decoration photo with no faces is still an object photo', () {
+      final diyas = _photo('diya.jpg', labels: roomLabels);
+      expect(clutterKindOf(diyas), ClutterKind.screenOrObject);
+    });
+
+    test('the crowd rule can be changed', () {
+      final group = _photo(
+        'group.jpg',
+        faces: 2,
+        largestFaceArea: 0.0005,
+        labels: roomLabels,
+      );
+      expect(
+        clutterKindOf(group, thresholds: const ClutterThresholds(crowdFaces: 3)),
+        ClutterKind.screenOrObject,
+      );
     });
   });
 }

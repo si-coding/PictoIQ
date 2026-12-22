@@ -14,6 +14,7 @@ Property Office of New Zealand) about anything important, such as a trademark.
   and so on). Their licenses
   usually require the notice to be shipped with the app: the app's
   "Open-source licenses" page (Privacy dialog) does that automatically.
+- The reel music (`assets/music/happy.mp3`) is an original tune generated for PictoIQ with a script (synthesised notes, no samples or third-party recordings), so no licence is needed. Keep it that way: do not replace it with a recording unless its licence allows use in an app.
 - Check that images, fonts and music inside the app are yours or licensed for
   commercial use.
 
@@ -49,6 +50,6 @@ to make copying hard and to be able to act when it happens.
 
 ## Version and build number
 
-The version is the `version:` line in `pubspec.yaml`: `1.0.0+7` means version
-1.0.0, build 7. Play needs a higher build number (the part after the `+`) for
+The version is the `version:` line in `pubspec.yaml`: `1.0.0+65` means version
+1.0.0, build 65. Play needs a higher build number (the part after the `+`) for
 every upload, even for the same version. The app shows both under Privacy.

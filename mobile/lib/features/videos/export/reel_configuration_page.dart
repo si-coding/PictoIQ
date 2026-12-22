@@ -38,6 +38,7 @@ class ReelConfigurationPage extends StatefulWidget {
     required this.titleStyle,
     required this.pickAudio,
     required this.discardAudio,
+    this.loadDefaultAudio,
     required this.reelProgress,
     required this.onCreate,
     required this.onCancel,
@@ -50,6 +51,10 @@ class ReelConfigurationPage extends StatefulWidget {
   final ReelTitleStyle titleStyle;
   final Future<String?> Function() pickAudio;
   final Future<void> Function(String path) discardAudio;
+
+  /// Makes the built-in happy music ready and returns its path. When given,
+  /// the reel starts with that music; the person can change or remove it.
+  final Future<String> Function()? loadDefaultAudio;
   final Stream<double> reelProgress;
   final Future<void> Function(ReelConfiguration configuration) onCreate;
   final Future<void> Function() onCancel;
@@ -63,6 +68,7 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
   late final TextEditingController _titleController = TextEditingController();
   late ReelTitleStyle _titleStyle = widget.titleStyle;
   String? _audioPath;
+  bool _audioIsDefault = false;
   bool _choosingAudio = false;
   bool _creating = false;
   bool _cancelling = false;
@@ -73,9 +79,46 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
   Timer? _autoScrollTimer;
   double _autoScrollStep = 0;
 
+  /// Starts the reel with the built-in happy music.
+  Future<void> _useDefaultAudio() async {
+    final load = widget.loadDefaultAudio;
+    if (load == null || _choosingAudio) return;
+    setState(() => _choosingAudio = true);
+    try {
+      final path = await load();
+      if (!mounted) {
+        unawaited(widget.discardAudio(path));
+        return;
+      }
+      final previousPath = _audioPath;
+      setState(() {
+        _audioPath = path;
+        _audioIsDefault = true;
+      });
+      if (previousPath != null) await _discardAudio(previousPath);
+    } catch (error) {
+      // No music is better than no reel: the person can still pick a file.
+      debugPrint('Default reel music failed: ${error.runtimeType}');
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Could not load the happy music. You can add your own audio.',
+              ),
+            ),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _choosingAudio = false);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_useDefaultAudio());
     _progressSubscription = widget.reelProgress.listen(
       (progress) {
         if (mounted && _creating) {
@@ -132,7 +175,10 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
       }
       if (path != null) {
         final previousPath = _audioPath;
-        setState(() => _audioPath = path);
+        setState(() {
+          _audioPath = path;
+          _audioIsDefault = false;
+        });
         if (previousPath != null) await _discardAudio(previousPath);
       }
     } catch (error) {
@@ -192,12 +238,11 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
       _progress = 0;
     });
 
-    // The chosen audio is kept when the reel fails or is cancelled, so the
-    // person can try again without choosing the file again.
-    var keepAudio = true;
+    // The audio is always kept (also after a reel was made): the preview can
+    // be closed to change something and make the reel again. It is removed
+    // when this screen closes.
     try {
       await widget.onCreate(configuration);
-      keepAudio = false;
     } catch (error, stack) {
       if (error is ReelCreationCancelledException) return;
       debugPrint('Photo reel creation failed: $error\n$stack');
@@ -207,13 +252,8 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
           ..showSnackBar(SnackBar(content: Text(reelErrorMessage(error))));
       }
     } finally {
-      final audioPath = _audioPath;
-      if (!keepAudio && audioPath != null) {
-        await _discardAudio(audioPath);
-      }
       if (mounted) {
         setState(() {
-          if (!keepAudio) _audioPath = null;
           _creating = false;
           _cancelling = false;
           _progress = 0;
@@ -258,7 +298,7 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
       canPop: !_creating,
       child: AppScaffold(
         appBar: AppBar(
-          leading: AppBackButton(enabled: !_creating),
+          leading: AppBackButton(enabled: !_creating, arrowOnly: true),
           leadingWidth: appBackButtonWidth,
           actions: [AppHomeButton(enabled: !_creating)],
           centerTitle: true,
@@ -408,6 +448,8 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
                         label: Text(
                           _audioPath == null
                               ? 'Add audio'
+                              : _audioIsDefault
+                              ? 'Change audio · Happy music (default)'
                               : 'Change audio · ${p.basename(_audioPath!)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -417,11 +459,20 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
                         TextButton.icon(
                           onPressed: () {
                             final path = _audioPath!;
-                            setState(() => _audioPath = null);
+                            setState(() {
+                              _audioPath = null;
+                              _audioIsDefault = false;
+                            });
                             unawaited(_discardAudio(path));
                           },
                           icon: const Icon(Icons.close, size: 18),
-                          label: const Text('Remove audio'),
+                          label: const Text('Remove audio (no sound)'),
+                        ),
+                      if (_audioPath == null && widget.loadDefaultAudio != null)
+                        TextButton.icon(
+                          onPressed: _choosingAudio ? null : _useDefaultAudio,
+                          icon: const Icon(Icons.music_note_outlined, size: 18),
+                          label: const Text('Use the happy music'),
                         ),
                     ],
                   ),

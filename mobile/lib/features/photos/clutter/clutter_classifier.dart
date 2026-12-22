@@ -61,7 +61,13 @@ class ClutterThresholds {
     this.unclearFaceSharpness = 3,
     this.unclearFaceRatio = 0.08,
     this.unclearFrameSharpness = 60,
+    this.crowdFaces = 2,
   });
+
+  /// A photo with this many detected faces (even small, far ones) is a photo
+  /// of people, such as a party or a group in a room, and is never called a
+  /// "screen or object" because tables and furniture also show in it.
+  final int crowdFaces;
 
   /// A person's face sharper than this is never called unclear (see
   /// `FaceSignals.faceSharpness`), and one softer than this always is.
@@ -129,10 +135,18 @@ ClutterKind? clutterKindOf(
   final hasFaces = (features.faces?.count ?? 0) > 0;
   if (photo.isDocumentLike) return ClutterKind.document;
   final faces = features.faces;
-  if (!isPeopleOrScenery(
-    faceCount: faces == null ? null : (faces.hasProminentFace ? faces.count : 0),
-    labels: features.labels,
-  )) {
+  // Two or more faces, however small, mean people are in the photo: a party or
+  // a group in a decorated room has strong "table" and "furniture" labels, but
+  // it is not a photo of an object. One small face can still be a presenter far
+  // across a hall behind a slide, so that case is still judged by the labels.
+  final isCrowd = (faces?.count ?? 0) >= thresholds.crowdFaces;
+  if (!isCrowd &&
+      !isPeopleOrScenery(
+        faceCount: faces == null
+            ? null
+            : (faces.hasProminentFace ? faces.count : 0),
+        labels: features.labels,
+      )) {
     return ClutterKind.screenOrObject;
   }
   if (signals.isBlank ||

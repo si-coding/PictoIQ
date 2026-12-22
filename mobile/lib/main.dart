@@ -47,9 +47,10 @@ import 'package:pictoiq_mobile/features/settings/settings_page.dart';
 import 'package:pictoiq_mobile/features/videos/duplicates/video_duplicates.dart';
 import 'package:pictoiq_mobile/features/videos/duplicates/video_duplicates_page.dart';
 import 'package:pictoiq_mobile/features/videos/export/reel_configuration_page.dart';
+import 'package:pictoiq_mobile/features/videos/export/reel_preview_page.dart';
 import 'package:pictoiq_mobile/features/videos/library/video_album_picker_page.dart';
 import 'package:pictoiq_mobile/shared/shot_ranking.dart'
-    show RankedShot, effectiveEyesOpen, isMeaningfulMoment;
+    show RankedShot, effectiveEyesOpen, isMeaningfulMoment, momentProblems;
 import 'package:pictoiq_mobile/shared/similarity_grouping.dart';
 
 /// Best moments always scan for people (and what is around them), whatever
@@ -218,6 +219,7 @@ class PictoIqApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'PictoIQ',
     debugShowCheckedModeBanner: false,
+    navigatorObservers: [AppRouteTracker.instance],
     theme: ThemeData(
       useMaterial3: true,
       scaffoldBackgroundColor: _canvas,
@@ -279,7 +281,8 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> {
+class _LibraryPageState extends State<LibraryPage>
+    with WidgetsBindingObserver {
   final _picker = ImagePicker();
   final _folderScanner = FolderDuplicateScanner();
 
@@ -370,6 +373,12 @@ class _LibraryPageState extends State<LibraryPage> {
   final int _tab = 0;
   bool _showResultsPage = false;
 
+  /// How far back the last scan reached when it could not take every photo of
+  /// the range (and in which folder), so choosing dates again can continue
+  /// with the older photos.
+  DateTime? _continueBefore;
+  String? _continueFolderUri;
+
   /// The settings the results on screen were found with, to tell when the
   /// filters have been changed since.
   AppSettings? _resultsScanSettings;
@@ -415,10 +424,37 @@ class _LibraryPageState extends State<LibraryPage> {
     return _momentCache.putIfAbsent(key, () => _chooseMoments(group));
   }
 
+  /// The line under a moment card. It counts only the photos that can be
+  /// shown, and says so when others in the moment were left out as unclear,
+  /// so it never disagrees with what the card shows.
+  String _momentSubtitle(FolderDuplicateGroup group) {
+    final total = group.photos.length;
+    final clear = group.photos
+        .where((photo) => isMeaningfulMoment(photo.features))
+        .length;
+    if (total == 1) return 'The only photo of this moment';
+    if (clear == 0 || clear == total) {
+      return 'Selected from $total photos in this moment';
+    }
+    final hidden = total - clear;
+    return clear == 1
+        ? 'The only clear photo of this moment ($hidden more not clear enough to show)'
+        : 'Selected from $clear clear photos ($hidden more not clear enough to show)';
+  }
+
   /// The photos shown for a moment: the best one first, then others chosen
   /// to look different from it (see [chooseMomentPhotos]).
   List<FolderScanPhoto> _chooseMoments(FolderDuplicateGroup group) {
-    final ranked = group.bestFirst;
+    // Only photos that pass the best-moment bar (a clearly visible person, no
+    // quality problems) are ever shown, so a "2nd best" is never a weak photo.
+    final all = group.bestFirst;
+    final good = [
+      for (final photo in all)
+        if (isMeaningfulMoment(photo.features)) photo,
+    ];
+    // A moment is only listed when one of its photos passes; the fallback
+    // just keeps an unexpected empty list from crashing the screen.
+    final ranked = good.isEmpty ? all : good;
     if (ranked.isEmpty) return const [];
     final candidates = [
       for (final photo in ranked)
@@ -429,7 +465,8 @@ class _LibraryPageState extends State<LibraryPage> {
               100,
           disqualified:
               group.ranking?.shotFor(photo.uri)?.isDisqualified ?? false,
-          faceCount: photo.features?.faces?.count,
+          faceCount:
+              photo.features?.faces?.mainCount ?? photo.features?.faces?.count,
           smile: photo.features?.faces?.smileAverage,
           eyesOpen: effectiveEyesOpen(photo.features?.faces),
           edgeCutoff: photo.features?.faces?.edgeCutoff ?? false,
@@ -482,7 +519,8 @@ class _LibraryPageState extends State<LibraryPage> {
 
   /// What a moment shows: a portrait, a pair, a group of people or a scene.
   String _momentKind(FolderDuplicateGroup group) {
-    final top = group.bestFirst.isEmpty ? null : group.bestFirst.first;
+    final shown = _momentPair(group);
+    final top = shown.isEmpty ? null : shown.first;
     return switch (compositionOf(top?.features?.faces?.count)) {
       Composition.unknown => 'Moment',
       Composition.noFaces => 'Scene',
@@ -530,7 +568,8 @@ class _LibraryPageState extends State<LibraryPage> {
     unawaited(_privatePhotos.load());
     AppMenuActions.openSettings = _openSettings;
     AppMenuActions.showPrivacy = _showPrivacy;
-    AppMenuActions.goHome = _goHome;
+    AppMenuActions.goHome = () => unawaited(_goHomeAsking());
+    WidgetsBinding.instance.addObserver(this);
     _loadPhotos();
     _loadSettings();
     unawaited(_loadLibrarySnapshot());
@@ -566,37 +605,91 @@ class _LibraryPageState extends State<LibraryPage> {
   /// Back from the inline results: hides them and opens the tool's browse
   /// screen again (Home is underneath it).
   void _backToBrowse(ScanMode mode, {bool expandFilters = false}) {
-    if (_showResultsPage) setState(() => _showResultsPage = false);
-    unawaited(_openPhotoConfiguration(mode, expandFilters: expandFilters));
+    // Open the browse screen first and hide the results only once it fully
+    // covers them, so Home never shows in between.
+    unawaited(
+      _openPhotoConfiguration(
+        mode,
+        expandFilters: expandFilters,
+        onShown: () {
+          if (mounted && _showResultsPage) {
+            setState(() => _showResultsPage = false);
+          }
+        },
+      ),
+    );
+  }
+
+  /// Puts a line first in the scan details saying how far back the scan
+  /// reached, when some older photos were not scanned.
+  String Function() _withReach(
+    FolderScanResult scan,
+    String Function() report,
+  ) => () {
+    final reach = scan.oldestScannedDate;
+    if (scan.imagesOverLimit <= 0 || reach == null) return report();
+    return 'This scan reached back to ${_formatDate(reach)} (the newest '
+        '${AppLimits.scanMaxPhotos} photos); ${scan.imagesOverLimit} older '
+        'photos were not scanned.\n${report()}';
+  };
+
+  /// Calls [done] once [route] has finished sliding in.
+  void _whenShown(PageRoute<dynamic> route, VoidCallback done) {
+    final animation = route.animation;
+    if (animation == null || animation.isCompleted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => done());
+      return;
+    }
+    void listener(AnimationStatus status) {
+      if (status == AnimationStatus.completed) {
+        animation.removeStatusListener(listener);
+        done();
+      }
+    }
+
+    animation.addStatusListener(listener);
   }
 
   /// Back, the search icon or "Change filter" on the results. The results
   /// cannot be reopened once they are closed (a new scan is needed, which can
   /// take a while), so ask first when there is something to lose.
-  Future<void> _leaveResults({bool expandFilters = false}) async {
+  /// True when there are results on screen worth keeping; asks whether to
+  /// leave them. Returns false when the person chooses to stay.
+  Future<bool> _confirmLeaveResults() async {
     final scan = _resultsAreBestShots ? _bestShotsScan : _folderScan;
-    if (scan != null && scan.duplicateGroups.isNotEmpty) {
-      final leave = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Leave these results?'),
-          content: const Text(
-            'Going back closes this list. To see it again you will need to scan again, which can take a while. Share or create a reel first if you want to keep a photo.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Stay'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Leave'),
-            ),
-          ],
+    if (scan == null || scan.duplicateGroups.isEmpty) return true;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Leave these results?'),
+        content: const Text(
+          'This closes your results. To see them again you will need to scan again, which can take a while.',
         ),
-      );
-      if (leave != true || !mounted) return;
-    }
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Stay'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Leave'),
+          ),
+        ],
+      ),
+    );
+    return leave == true && mounted;
+  }
+
+  /// The Home button of Share, Create reel and the other screens above Home:
+  /// asks first when results are open underneath, because Home closes them.
+  Future<void> _goHomeAsking() async {
+    if (_showResultsPage && !await _confirmLeaveResults()) return;
+    if (!mounted) return;
+    _goHome();
+  }
+
+  Future<void> _leaveResults({bool expandFilters = false}) async {
+    if (!await _confirmLeaveResults()) return;
     _backToBrowse(_resultsMode, expandFilters: expandFilters);
   }
 
@@ -608,12 +701,25 @@ class _LibraryPageState extends State<LibraryPage> {
   int? _freeBytesOnDevice;
 
   Future<void> _loadLibrarySnapshot() async {
+    // Free space does not depend on photo access, so ask for it at once
+    // instead of after the library totals (which can fail or take long).
+    final freeFuture = const DeviceStorage().freeBytes();
     final snapshot = await _folderScanner.librarySnapshot();
     if (mounted && snapshot != null) {
       setState(() => _librarySnapshot = snapshot);
     }
-    final free = await const DeviceStorage().freeBytes();
+    final free = await freeFuture;
     if (mounted && free != null) setState(() => _freeBytesOnDevice = free);
+  }
+
+  /// Refreshes the Home totals and free space when the app comes back to the
+  /// front (after photo access was granted in Settings, or photos were
+  /// deleted outside PictoIQ).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadLibrarySnapshot());
+    }
   }
 
   static String _thousands(int value) => value.toString().replaceAllMapped(
@@ -915,6 +1021,7 @@ class _LibraryPageState extends State<LibraryPage> {
           titleStyle: _settings.reelTitleStyle,
           pickAudio: _videoReelService.pickAudio,
           discardAudio: _videoReelService.discardAudio,
+          loadDefaultAudio: _videoReelService.prepareDefaultAudio,
           reelProgress: _videoReelService.progress,
           onCreate: _exportConfiguredReel,
           onCancel: _cancelPhotoReel,
@@ -965,10 +1072,27 @@ class _LibraryPageState extends State<LibraryPage> {
         _reelNativeStarted = false;
       }
       if (!mounted) return;
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(reelPath)],
-          text: 'Photo reel created with PictoIQ',
+      // The reel is watched first; Share and Save are on the preview screen.
+      // It is not awaited, so the editor underneath is ready again when the
+      // preview is closed.
+      unawaited(
+        Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => ReelPreviewPage(
+              reelPath: reelPath,
+              hasAudio: configuration.audioPath != null,
+              onShare: () => SharePlus.instance
+                  .share(
+                    ShareParams(
+                      files: [XFile(reelPath, mimeType: 'video/mp4')],
+                      text: 'Photo reel created with PictoIQ',
+                    ),
+                  )
+                  .then((_) {}),
+              onSave: () => _videoReelService.saveToDevice(reelPath),
+            ),
+          ),
         ),
       );
     } catch (error, stack) {
@@ -1230,13 +1354,13 @@ class _LibraryPageState extends State<LibraryPage> {
   Future<void> _openPhotoConfiguration(
     ScanMode mode, {
     bool expandFilters = false,
+    VoidCallback? onShown,
   }) async {
     setState(() {
       _videoMode = false;
       _scanMode = mode;
     });
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
+    final route = MaterialPageRoute<bool>(
         builder: (_) => ScanConfigurationPage(
           title: _photoBrowseTitle(mode),
           icon: switch (mode) {
@@ -1279,8 +1403,10 @@ class _LibraryPageState extends State<LibraryPage> {
           scanProgressRevision: _scanProgressRevision,
           scanProgressBuilder: () => _scanProgressButton(inConfiguration: true),
         ),
-      ),
     );
+    final pushed = Navigator.of(context).push<bool>(route);
+    if (onShown != null) _whenShown(route, onShown);
+    await pushed;
     unawaited(_loadLibrarySnapshot());
     _flushPopup();
   }
@@ -1593,12 +1719,14 @@ class _LibraryPageState extends State<LibraryPage> {
         }
         if (moments) {
           // A best moment is about people. Whatever the content filter says,
-          // a moment is listed only when its best photo shows a clearly
-          // visible person and has no quality problems; scenery and weak
-          // single photos are left out.
+          // a moment is listed only when at least one of its photos shows a
+          // clearly visible person and has no quality problems, and only such
+          // photos are shown; scenery and weak single photos are left out.
           result = result.withoutGroups({
             for (final group in result.duplicateGroups)
-              if (!isMeaningfulMoment(group.bestFirst.first.features))
+              if (!group.photos.any(
+                (photo) => isMeaningfulMoment(photo.features),
+              ))
                 group.id,
           });
         }
@@ -1642,6 +1770,10 @@ class _LibraryPageState extends State<LibraryPage> {
         setState(() {
           _showResultsPage = true;
           _resultsScanSettings = _settings;
+          _continueFolderUri = result.folderUri;
+          _continueBefore = result.imagesOverLimit > 0
+              ? result.oldestScannedDate
+              : null;
           if (bestShots) {
             _bestShotsScan = result;
           } else {
@@ -2394,6 +2526,9 @@ class _LibraryPageState extends State<LibraryPage> {
             firstDate: DateTime(2000),
             lastDate: now,
             initialRange: customRange,
+            continueBefore: _continueFolderUri == _selectedFolder?.uri
+                ? _continueBefore
+                : null,
           ),
         ),
       );
@@ -2668,6 +2803,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     AppMenuActions.openSettings = null;
     AppMenuActions.showPrivacy = null;
     AppMenuActions.goHome = null;
@@ -2711,7 +2847,13 @@ class _LibraryPageState extends State<LibraryPage> {
   /// reel. On Home: the Photos | Videos switch, or nothing when videos are off.
   Widget? _bottomNavigationBar() {
     final onResults = _tab == 0 && !_scanActive && _showResultsPage && !_videoMode;
-    if (onResults) return _resultsNavigationBar();
+    if (onResults) {
+      // Exact photos has nothing to share or turn into a reel: its footer is
+      // the Delete all duplicates button (or nothing when there are none).
+      return _resultsAreBestShots
+          ? _resultsNavigationBar()
+          : _exactNavigationBar();
+    }
     // With videos off there is only Photos, so there is nothing to switch
     // and Home has no footer.
     if (!_videoEnabled) return null;
@@ -2784,6 +2926,45 @@ class _LibraryPageState extends State<LibraryPage> {
                 if (_videoEnabled)
                   segment(Icons.videocam_outlined, 'Videos', true),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Exact photos footer: one Delete all duplicates button.
+  Widget? _exactNavigationBar() {
+    final scan = _folderScan;
+    if (scan == null ||
+        scan.duplicateGroups.isEmpty ||
+        _scanRemovals(scan, bestShots: false).isEmpty) {
+      return null;
+    }
+    return Material(
+      elevation: 3,
+      color: Colors.white,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+          child: SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: FilledButton.icon(
+              onPressed: _scanningFolder || _importing
+                  ? null
+                  : () => _deleteAllScanRemovables(bestShots: false),
+              icon: const Icon(Icons.delete_sweep_outlined, size: 22),
+              label: const Text(
+                'Delete all duplicates',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF1F5139),
+                foregroundColor: Colors.white,
+                shape: const StadiumBorder(),
+              ),
             ),
           ),
         ),
@@ -3022,13 +3203,12 @@ class _LibraryPageState extends State<LibraryPage> {
           height: kToolbarHeight,
           child: Row(
             children: [
-              // Back goes to the screen before the results (Home).
+              // Home at the left (it asks before closing the results); the
+              // search icon at the right is the one way back to the browse
+              // screen.
               SizedBox(
                 width: appBackButtonWidth,
-                child: AppBackButton(
-                  enabled: !_scanningFolder,
-                  onPressed: () => unawaited(_leaveResults()),
-                ),
+                child: AppHomeButton(enabled: !_scanningFolder),
               ),
               Expanded(
                 child: Text(
@@ -4322,20 +4502,6 @@ class _LibraryPageState extends State<LibraryPage> {
         // so the "Nothing found" header is not repeated above it.
         if (scan.duplicateGroups.isNotEmpty || _freedBytes > 0)
           _resultsHeader(scan, bestShots: bestShots, groupLabel: groupLabel),
-        if (scan.duplicateGroups.isNotEmpty &&
-            !bestShots &&
-            _scanRemovals(scan, bestShots: false).isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: FilledButton.tonalIcon(
-              onPressed: _scanningFolder
-                  ? null
-                  : () => _deleteAllScanRemovables(bestShots: false),
-              icon: const Icon(Icons.delete_sweep_outlined),
-              label: const Text('Delete all duplicates'),
-              style: FilledButton.styleFrom(foregroundColor: _ink),
-            ),
-          ),
         if (scan.duplicateGroups.isEmpty)
           _noResultsCard(scan, bestShots: bestShots)
         else ...[
@@ -4537,12 +4703,104 @@ class _LibraryPageState extends State<LibraryPage> {
     return used.length;
   }
 
-  void _openScannedFiles(FolderScanResult scan, {required bool bestShots}) =>
-      Navigator.of(context).push(
+  /// The grouping thresholds the Best shots scan used, rebuilt from the
+  /// settings of the result on screen so notes and reports match it.
+  SimilarityThresholds _shotThresholds() {
+    final s = _resultsScanSettings ?? _settings;
+    return SimilarityThresholds.forLevel(
+      s.matchLevel,
+      splitByPeople: s.splitByPeople,
+      people: s.shotPeople,
+      samePeople: s.shotSamePeople,
+      timeMode: s.timeMode,
+    );
+  }
+
+  /// The grouping thresholds the Best moments scan used, rebuilt from the
+  /// settings of the result on screen so reports match it.
+  SimilarityThresholds _momentThresholds() {
+    final s = _resultsScanSettings ?? _settings;
+    return SimilarityThresholds.moments(
+      splitByPeople: s.splitByPeople,
+      windowMs: s.momentWindow.capMs,
+      trustedGapMs: s.momentWindow.trustedMs,
+      people: s.momentPeople,
+      splitComposition: s.momentSeparateTypes,
+      placeMeters: s.momentPlace.meters,
+    );
+  }
+
+  /// Which photos the moment cards show: "best moment", "2nd best", and so on.
+  Map<String, String> _momentShownAs(FolderScanResult scan) {
+    final out = <String, String>{};
+    for (final group in scan.duplicateGroups) {
+      final shown = _momentPair(group);
+      for (var i = 0; i < shown.length; i++) {
+        out[shown[i].uri] = i == 0 ? 'best moment' : '#${i + 1}';
+      }
+    }
+    return out;
+  }
+
+  void _openScannedFiles(FolderScanResult scan, {required bool bestShots}) {
+    // The group names the result screen shows, or numbers in scan order when
+    // they do not cover every group (the page does the same).
+    final labelsCover =
+        scan.duplicateGroups.isNotEmpty &&
+        scan.duplicateGroups.every(
+          (group) => group.photos.every(
+            (photo) => _shownGroupLabels.containsKey(photo.uri),
+          ),
+        );
+    final groupOf = labelsCover
+        ? _shownGroupLabels
+        : {
+            for (var i = 0; i < scan.duplicateGroups.length; i++)
+              for (final photo in scan.duplicateGroups[i].photos)
+                photo.uri: '${bestShots && _moments ? 'Moment' : 'Group'} ${i + 1}',
+          };
+    Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ScannedFilesPage(
           scan: scan,
           loadPreview: _folderScanner.loadPreview,
+          buildReport: !bestShots || !FeatureFlags.current.scanDetailsEnabled
+              ? null
+              : _withReach(scan, _moments
+              ? () => scanReport(
+                  photos: scan.scannedPhotos,
+                  groupOf: groupOf,
+                  documentMode: (_resultsScanSettings ?? _settings).documentMode,
+                  contentFilter: _momentContentFilter,
+                  thresholds: _momentThresholds(),
+                  moments: true,
+                  shown: _momentShownAs(scan),
+                )
+              : () => scanReport(
+                  photos: scan.scannedPhotos,
+                  groupOf: groupOf,
+                  documentMode: (_resultsScanSettings ?? _settings).documentMode,
+                  contentFilter: (_resultsScanSettings ?? _settings).contentFilter,
+                  thresholds: _shotThresholds(),
+                )),
+          closestTo: (photo) => bestShots && !_moments
+              ? closestAlike(
+                  photo: photo,
+                  scanned: scan.scannedPhotos,
+                  documentMode: (_resultsScanSettings ?? _settings).documentMode,
+                  contentFilter: (_resultsScanSettings ?? _settings).contentFilter,
+                )
+              : null,
+          whyNotShown: bestShots && _moments
+              ? (photo) {
+                  final problems = momentProblems(photo.features);
+                  return problems.isEmpty
+                      ? null
+                      : 'This photo is in the moment, but it is not shown '
+                            'because it does not pass the best-moment bar. '
+                            '${problems.first}';
+                }
+              : null,
           whyNotGrouped: (photo) => explainUngrouped(
             photo: photo,
             tool: !bestShots
@@ -4554,6 +4812,8 @@ class _LibraryPageState extends State<LibraryPage> {
             contentFilter: bestShots && _moments
                 ? _momentContentFilter
                 : (_resultsScanSettings ?? _settings).contentFilter,
+            scanned: scan.scannedPhotos,
+            thresholds: bestShots && !_moments ? _shotThresholds() : null,
           ),
           groupLabels:
               scan.duplicateGroups.isNotEmpty &&
@@ -4567,6 +4827,7 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
       ),
     );
+  }
 
   /// The screen shown when a scan finds nothing: what was scanned, why that
   /// may be, and things to try next, so the person is never left at a dead end.
@@ -4699,7 +4960,7 @@ class _LibraryPageState extends State<LibraryPage> {
               Icons.apps_outlined,
               'Try another tool',
               'Best moments, Best shots, Exact photos or Gallery cleanup.',
-              _goHome,
+              () => unawaited(_goHomeAsking()),
             ),
             if (scan.scannedPhotos.isNotEmpty) ...[
               const SizedBox(height: 4),
@@ -4874,7 +5135,7 @@ class _LibraryPageState extends State<LibraryPage> {
           const SizedBox(height: 2),
           Text(
             scan.imagesOverLimit > 0
-                ? '${scan.imagesScanned} of ${scan.imageFilesFound} photos scanned (the newest ${scan.imagesScanned + scan.imagesSkipped}; ${scan.imagesOverLimit} older not scanned)'
+                ? '${scan.imagesScanned} of ${scan.imageFilesFound} photos scanned (the newest ${scan.imagesScanned + scan.imagesSkipped}${scan.oldestScannedDate == null ? '' : ', back to ${_formatDate(scan.oldestScannedDate)}'}; ${scan.imagesOverLimit} older not scanned)'
                 : '${scan.imagesScanned} of ${scan.imageFilesFound} photos scanned',
             style: const TextStyle(fontSize: 12, color: AppColors.body),
           ),
@@ -5327,9 +5588,7 @@ class _LibraryPageState extends State<LibraryPage> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8, left: 2),
                     child: Text(
-                      group.photos.length == 1
-                          ? 'The only photo of this moment'
-                          : 'Selected from ${group.photos.length} photos in this moment',
+                      _momentSubtitle(group),
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -5516,7 +5775,7 @@ class _LibraryPageState extends State<LibraryPage> {
               return AppScaffold(
                 appBar: AppBar(
                   title: const Text('Review finished'),
-                  leading: const AppBackButton(),
+                  leading: const AppBackButton(arrowOnly: true),
                   leadingWidth: appBackButtonWidth,
                   actions: const [AppHomeButton()],
                 ),
@@ -5581,7 +5840,7 @@ class _LibraryPageState extends State<LibraryPage> {
             return AppScaffold(
               appBar: AppBar(
                 title: Text('Review ${index + 1} of ${queue.length}'),
-                leading: const AppBackButton(),
+                leading: const AppBackButton(arrowOnly: true),
                 leadingWidth: appBackButtonWidth,
                 actions: const [AppHomeButton()],
                 bottom: PreferredSize(

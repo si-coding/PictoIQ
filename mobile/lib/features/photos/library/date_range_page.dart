@@ -22,11 +22,16 @@ class DateRangePage extends StatefulWidget {
     required this.firstDate,
     required this.lastDate,
     this.initialRange,
+    this.continueBefore,
   });
 
   final DateTime firstDate;
   final DateTime lastDate;
   final DateTimeRange? initialRange;
+
+  /// How far back the previous scan reached when it could not take every
+  /// photo. Offers a one-tap range of everything up to that date.
+  final DateTime? continueBefore;
 
   @override
   State<DateRangePage> createState() => _DateRangePageState();
@@ -238,6 +243,26 @@ class _DateRangePageState extends State<DateRangePage> {
               ),
             ),
           ),
+          if (widget.continueBefore != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).pop(
+                  DateRangeChoice.range(
+                    DateTimeRange(
+                      start: _day(widget.firstDate),
+                      end: _day(widget.continueBefore!),
+                    ),
+                  ),
+                ),
+                icon: const Icon(Icons.history, size: 18),
+                label: Text(
+                  'Continue with older photos (up to ${_label(_day(widget.continueBefore!))})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
           const Divider(height: 1),
           Expanded(
             child: ListView.builder(

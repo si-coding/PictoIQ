@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:pictoiq_mobile/shared/similarity_grouping.dart'
-    show clothingConflict, hammingDistance, layoutDistance;
+    show clothingMatchCount, hammingDistance, layoutDistance;
 
 /// How far apart in time photos of one "moment" may be (both need a reliable
 /// camera time; photos without one are not limited).
@@ -214,7 +214,9 @@ double momentDissimilarity(MomentPhoto a, MomentPhoto b) {
 /// score against how different it is from the photos already chosen
 /// (maximal marginal relevance), so two near-identical shots are not both
 /// picked while a clearly different good one is left out. A photo with a
-/// serious fault is only chosen when no clean one is left.
+/// serious fault is only chosen when no clean one is left. Photos of people
+/// who do not match the best photo's are never chosen, even when that leaves
+/// fewer than [count] photos.
 List<String> chooseMomentPhotos(
   List<MomentPhoto> photos, {
   required int count,
@@ -249,15 +251,9 @@ List<String> chooseMomentPhotos(
 
   final remaining = [...photos];
   final chosen = <MomentPhoto>[];
-  // Photos of other-looking people: used only when nothing else is left, so
-  // a moment never shows fewer photos than asked for.
-  final deferred = <MomentPhoto>[];
-  while (chosen.length < count &&
-      (remaining.isNotEmpty || deferred.isNotEmpty)) {
-    if (remaining.isEmpty) {
-      remaining.addAll(deferred);
-      deferred.clear();
-    }
+  // [count] is a maximum, never a target: a moment shows only photos of the
+  // people in its best photo, so it may show fewer photos than asked for.
+  while (chosen.length < count && remaining.isNotEmpty) {
     MomentPhoto? best;
     var bestValue = double.negativeInfinity;
     for (final candidate in remaining) {
@@ -283,14 +279,26 @@ List<String> chooseMomentPhotos(
       // different couple at the same place may have joined it. Only photos
       // of the people in the best photo may be shown next to it.
       final first = best;
-      final conflicting = remaining
-          .where(
-            (other) =>
-                clothingConflict(first.people, other.people, clothingLimit),
-          )
-          .toList();
-      remaining.removeWhere(conflicting.contains);
-      deferred.addAll(conflicting);
+      // Grouping lets one person differ when three or more are in the photo
+      // (someone moved or was hidden), but a photo shown NEXT to the best one
+      // must show the same people: everyone in the photo with fewer people
+      // has to match someone in the other (one may miss from four people up,
+      // and crowds are not checked).
+      remaining.removeWhere((other) {
+        final a = first.people;
+        final b = other.people;
+        if (a == null || b == null || a.isEmpty || b.isEmpty) return false;
+        // In a crowd only a few people's clothing is read, and which ones
+        // changes from shot to shot, so it cannot tell the people apart.
+        if ((first.faceCount ?? 0) >= 6 && (other.faceCount ?? 0) >= 6) {
+          return false;
+        }
+        final (matched, total) = clothingMatchCount(a, b, clothingLimit);
+        // Three people or fewer must all match (a different trio shares one
+        // or two); from four people one may be hidden or turned.
+        final misses = total >= 4 ? 1 : 0;
+        return matched < total - misses;
+      });
     }
   }
   return [for (final photo in chosen) photo.id];

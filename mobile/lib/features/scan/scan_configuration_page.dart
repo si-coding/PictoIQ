@@ -163,7 +163,12 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
     } finally {
       if (mounted) {
         setState(() => _scanning = false);
-        if (completed) Navigator.of(context).pop(true);
+        // Gallery cleanup and the video tools open their results on top of
+        // this screen and wait for them to close. If the person used Home
+        // there, this screen is already closing; popping again would close
+        // Home itself and leave a blank screen.
+        final closing = ModalRoute.of(context)?.isActive == false;
+        if (completed && !closing) Navigator.of(context).pop(true);
       }
     }
   }

@@ -194,8 +194,11 @@ class FaceSignals {
     this.edgeCutoff = false,
     this.sunglassesCount = 0,
     this.lookingAwayMax,
+    this.lookingAwayCount = 0,
     this.subjectColors,
     this.personColors,
+    this.mainCount,
+    this.mainColors,
     this.largestFaceArea,
     this.faceSharpness,
     this.frameSharpness,
@@ -232,6 +235,10 @@ class FaceSignals {
   /// (0 = facing the camera). Null when unknown.
   final double? lookingAwayMax;
 
+  /// How many faces are turned away from the camera by more than
+  /// [faceTurnedAwayDegrees]. Faces whose angle is unknown are not counted.
+  final int lookingAwayCount;
+
   /// Colours below the largest face (clothing), used only to keep photos of
   /// differently dressed people out of one group. Null when not measured.
   final List<double>? subjectColors;
@@ -240,6 +247,16 @@ class FaceSignals {
   /// group can require the same people in the same clothes. Null when not
   /// measured.
   final List<List<double>>? personColors;
+
+  /// How many of the faces are the people the photo is about: not a tiny face
+  /// in the distance (under [mainFaceMinShare] of the largest face) and not a
+  /// face cut by the picture edge unless it is nearly as big as the largest.
+  /// Best moments groups by this count; null when not measured.
+  final int? mainCount;
+
+  /// Clothing colours of those main people only, largest first (see
+  /// [mainCount]). Null when not measured.
+  final List<List<double>>? mainColors;
 
   /// Area of the largest face as a share of the whole picture (0-1). Null when
   /// not measured.
@@ -280,6 +297,17 @@ class FaceSignals {
 /// Smallest share of the picture the largest face must fill for the photo to
 /// count as a photo of a person.
 const prominentFaceArea = 0.002;
+
+/// A face counts as one of the main people in Best moments when its area is at
+/// least this share of the largest face's area (0.15: a person in the
+/// background about 40% as tall as the main people still counts; the far-away
+/// crowd does not).
+const mainFaceMinShare = 0.15;
+
+/// A face cut by the picture edge counts as a main person only when it is at
+/// least this share of the largest face's area; a sliver of a bystander at the
+/// edge does not.
+const mainEdgeFaceShare = 0.5;
 
 /// Everything the ranking needs to know about one photo.
 class ShotFeatures {
@@ -453,7 +481,9 @@ double? effectiveEyesOpen(FaceSignals? faces) {
   return faces.eyesOpenMin ?? (faces.hasSunglasses ? _sunglassesEyes : null);
 }
 
-const _lookingAwayDegrees = 30.0;
+/// A head turned more than this many degrees from the camera is looking away.
+const faceTurnedAwayDegrees = 30.0;
+const _lookingAwayDegrees = faceTurnedAwayDegrees;
 const _blurRatio = 0.35;
 const _washedOutShare = 0.15;
 const _crushedShare = 0.5;
@@ -468,6 +498,16 @@ const loneShotMinSharpness = 60.0;
 
 /// Lowest exposure score (0-100) for a clearly good photo.
 const loneShotMinExposure = 80.0;
+
+const _lightUnevenProblem =
+    'The light is uneven (too dark or too bright overall).';
+
+/// Lowest exposure score (0-100) for a best moment. Lower than
+/// [loneShotMinExposure]: a candid moment indoors (lamps, a white wall, an
+/// evening party) is rarely evenly lit, and 80 hid about a third of a real
+/// party gallery. 55 still rules out a photo that is very dark or very bright
+/// (mean brightness outside about 64 to 176, or large blown-out areas).
+const momentMinExposure = 55.0;
 
 /// Whether a photo, judged on its own, is clearly good: in focus, well
 /// exposed, and when it shows a person, with open eyes, nothing cut off, and
@@ -490,7 +530,7 @@ List<String> loneShotProblems(ShotFeatures features) {
     problems.add('It looks soft or slightly blurred.');
   }
   if (signals.exposureScore < loneShotMinExposure) {
-    problems.add('The light is uneven (too dark or too bright overall).');
+    problems.add(_lightUnevenProblem);
   }
   if (signals.highlightClip > 0.05) {
     problems.add('Parts of it are washed out by bright light.');
@@ -504,10 +544,10 @@ List<String> loneShotProblems(ShotFeatures features) {
     if (eyes != null && eyes < 0.5) {
       problems.add('Someone\'s eyes look closed.');
     }
-    if (faces.edgeCutoff) problems.add('Someone is cut off at the edge.');
+    if (faces.edgeCutoff) problems.add(_edgeCutoffProblem);
     final away = faces.lookingAwayMax;
     if (away != null && away > _lookingAwayDegrees) {
-      problems.add('Someone is looking away from the camera.');
+      problems.add(_lookingAwayProblem);
     }
     if (faces.isUnclearSubject()) {
       problems.add('The main person is out of focus.');
@@ -541,6 +581,19 @@ const momentFaceSharpnessRatio = 0.15;
 
 const _eyesClosedProblem = 'Someone\'s eyes look closed.';
 
+const _lookingAwayProblem = 'Someone is looking away from the camera.';
+
+const _edgeCutoffProblem = 'Someone is cut off at the edge.';
+
+/// From this many faces a photo is a group photo, and a person cropped at the
+/// frame edge (leaning over a cake, standing at the side) is not a fault:
+/// the people in the middle are the moment. For one or two people a cropped
+/// head is the subject, so it still counts.
+const momentEdgeCutoffGroupFaces = 3;
+
+/// From this many faces the lowest eye reading is not held against a moment.
+const momentEyesGroupFaces = 3;
+
 /// For a best moment: an eye-open reading below this is closed whatever else
 /// is true (0.15 = 15%).
 const momentClosedEyes = 0.15;
@@ -558,16 +611,37 @@ const momentSmilingEyesOk = 0.5;
 /// hidden. Tune this on a real gallery.
 const momentMinFaceAreaSingle = 0.006;
 
+/// A face filling more than this share of the picture is an extreme close-up
+/// (the phone held against the face, a forehead or an open mouth), not a
+/// moment worth keeping. Best moments only.
+const momentMaxFaceArea = 0.40;
+
 /// The same for a photo of two or more people (couples and groups are about
 /// the people together, so each face may be smaller).
-const momentMinFaceAreaGroup = 0.004;
+const momentMinFaceAreaGroup = 0.003;
+
+/// From this many faces a best moment needs most people to face the camera.
+/// A couple looking at each other, or one person looking away, is the story,
+/// so one or two people are never held to it.
+const momentFacingMinFaces = 3;
+
+/// The facing rule applies only when the largest face fills less than this
+/// share of the picture (0.015 = 1.5%): a distant crowd of backs and profiles.
+/// In a close candid shot (candles, a toast) looking away is allowed.
+const momentFacingMaxFaceArea = 0.015;
+
+/// Share of the people (0.7 = 70%) who must face the camera in a photo of
+/// [momentFacingMinFaces] or more people whose faces are small. Candid laughs and toasts pass when
+/// most people still look toward the camera; a photo of backs and profiles
+/// does not.
+const momentFacingShare = 0.7;
 
 /// Why a photo cannot be a best moment, in plain words. Empty when it can.
 ///
 /// A best moment is about people, so the photo must show at least one clearly
 /// visible, in-focus person whose face fills at least [momentMinFaceAreaSingle] (one person) or
 /// [momentMinFaceAreaGroup] (two or more), and must also pass [loneShotProblems] (focus,
-/// light, open eyes, nothing cut off, looking at the camera). Scenery and
+/// light, open eyes for one or two people; looking away from the camera is allowed, and so are closed eyes and someone cut off at the edge when three or more people are in the photo). Scenery and
 /// photos where nobody can be seen clearly are never a best moment.
 List<String> momentProblems(ShotFeatures? features) {
   if (features == null) {
@@ -589,16 +663,54 @@ List<String> momentProblems(ShotFeatures? features) {
           '(${faces.count >= 2 ? "two or more people" : "one person"}).',
     ];
   }
+  if (area != null && area > momentMaxFaceArea) {
+    return [
+      'The face fills ${(area * 100).round()}% of the picture, which is too '
+          'close for a best moment (at most '
+          '${(momentMaxFaceArea * 100).round()}%).',
+    ];
+  }
   // The eye reading is the lowest of every eye of every face, and it is
   // unreliable for glasses, big smiles (squinting) and small faces. For a best
   // moment, treat eyes as closed only when the reading is clearly low, or
   // fairly low while nobody is smiling. Best shots keep the stricter check.
   final problems = <String>[
     for (final problem in loneShotProblems(features))
-      if (problem != _eyesClosedProblem) problem,
+      // Looking away is not a fault in a moment: blowing out candles, a toast,
+      // a game or a candid laugh is often the story. Eyes, focus and cut-off
+      // faces still count.
+      if (problem != _eyesClosedProblem &&
+          problem != _lookingAwayProblem &&
+          problem != _lightUnevenProblem &&
+          !(problem == _edgeCutoffProblem &&
+              faces.count >= momentEdgeCutoffGroupFaces))
+        problem,
   ];
+  final light = features.signals.exposureScore;
+  if (light < momentMinExposure) {
+    problems.add(
+      'The light is uneven (too dark or too bright overall; light '
+      '${light.round()} of 100, a best moment needs at least '
+      '${momentMinExposure.round()}).',
+    );
+  }
+  if (faces.count >= momentFacingMinFaces &&
+      area != null &&
+      area < momentFacingMaxFaceArea) {
+    final facing = faces.count - faces.lookingAwayCount;
+    if (facing < faces.count * momentFacingShare) {
+      problems.add(
+        'Only $facing of ${faces.count} people face the camera; a best moment '
+        'needs at least ${(momentFacingShare * 100).round()}% of them to.',
+      );
+    }
+  }
   final eyes = faces.eyesOpenMin;
-  if (eyes != null) {
+  // From three faces up the reading says little: it is the lowest of every eye
+  // of every face, so one person looking down at a cake or blinking would rule
+  // out a group photo that is otherwise the moment. The ranking still prefers
+  // the photo with the most open eyes.
+  if (eyes != null && faces.count < momentEyesGroupFaces) {
     final smile = faces.smileAverage ?? 0;
     if (eyes < momentClosedEyes ||
         (eyes < momentSoftEyes && smile < momentSmilingEyesOk)) {

@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// The built-in music a reel starts with (an original tune made for PictoIQ).
+const defaultReelMusicAsset = 'assets/music/happy.mp3';
+
 class VideoReelService {
   static const _channel = MethodChannel('com.pictoiq.app/video_reel');
   static const _progressChannel = EventChannel(
@@ -21,6 +24,36 @@ class VideoReelService {
 
   Future<void> discardAudio(String path) =>
       _channel.invokeMethod<void>('discardReelAudio', {'audioPath': path});
+
+  /// Copies the built-in happy music to a temporary file the reel encoder can
+  /// read and returns its path. It is removed with [discardAudio], like a
+  /// chosen file.
+  Future<String> prepareDefaultAudio() async {
+    final data = await rootBundle.load(defaultReelMusicAsset);
+    final directory = await getTemporaryDirectory();
+    // Named like the copies of audio files the person picks (no extension),
+    // so the reel encoder treats both the same way.
+    final file = File(
+      p.join(
+        directory.path,
+        'pictoiq_reel_audio_${DateTime.now().microsecondsSinceEpoch}',
+      ),
+    );
+    await file.writeAsBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      flush: true,
+    );
+    return file.path;
+  }
+
+  /// Copies a finished reel into the phone's gallery (Movies/PictoIQ) and
+  /// returns a short message saying where it went.
+  Future<String> saveToDevice(String reelPath) async {
+    final message = await _channel.invokeMethod<String>('saveReelToDevice', {
+      'path': reelPath,
+    });
+    return message ?? 'Saved to Movies/PictoIQ.';
+  }
 
   Future<String> createReel(
     List<String> imagePaths, {

@@ -1,11 +1,14 @@
 package com.pictoiq.app
 
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -13,6 +16,9 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -76,6 +82,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "createBestMomentsReel" -> createBestMomentsReel(call, result)
+                "saveReelToDevice" -> saveReelToDevice(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -140,9 +147,9 @@ class MainActivity : FlutterActivity() {
                     titleStyle,
                     shouldCancel = { cancelFlag.get() },
                 ) { progress -> reportReelProgress(progress) }
-                // The audio copy is only removed once the reel exists, so a failed
-                // attempt can be retried with the same audio.
-                deletePickedAudio(audioPath)
+                // The audio copy is kept: the person can go back from the
+                // preview and make the reel again with the same music. The app
+                // removes it when the reel editor closes.
                 Handler(Looper.getMainLooper()).post {
                     reelProgressSink?.success(1.0)
                     result.success(path)
@@ -165,6 +172,69 @@ class MainActivity : FlutterActivity() {
                 }
             } finally {
                 activeReelCancel.compareAndSet(cancelFlag, null)
+            }
+        }
+    }
+
+    /// Copies a finished reel into the phone's Movies/PictoIQ folder through
+    /// the media store, which needs no storage permission on Android 10+.
+    private fun saveReelToDevice(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrBlank()) {
+            result.error("invalid_arguments", "The reel to save is missing.", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.error(
+                "save_unsupported",
+                "Saving to the phone needs Android 10 or newer. Use Share instead.",
+                null,
+            )
+            return
+        }
+        audioExecutor.execute {
+            try {
+                val source = File(path).canonicalFile
+                if (
+                    source.parentFile != cacheDir.canonicalFile ||
+                    !source.name.startsWith("pictoiq_best_moments_") ||
+                    !source.exists()
+                ) {
+                    throw IllegalArgumentException("This reel can no longer be saved.")
+                }
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, "PictoIQ-reel-$stamp.mp4")
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/PictoIQ")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val resolver = contentResolver
+                val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("The phone would not create the file.")
+                try {
+                    val output = resolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("The phone would not open the file.")
+                    output.use { out -> source.inputStream().use { it.copyTo(out) } }
+                    val done = ContentValues().apply {
+                        put(MediaStore.Video.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, done, null, null)
+                } catch (error: Exception) {
+                    resolver.delete(uri, null, null)
+                    throw error
+                }
+                Handler(Looper.getMainLooper()).post {
+                    result.success("Saved to Movies/PictoIQ.")
+                }
+            } catch (error: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    result.error(
+                        "save_failed",
+                        error.message ?: "The reel could not be saved.",
+                        null,
+                    )
+                }
             }
         }
     }

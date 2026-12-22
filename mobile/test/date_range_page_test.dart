@@ -74,4 +74,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, isNull);
   });
+
+  testWidgets('offers to continue with the photos older than the last scan', (
+    tester,
+  ) async {
+    DateRangeChoice? choice;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => choice =
+                await Navigator.of(context).push<DateRangeChoice>(
+                  MaterialPageRoute(
+                    builder: (_) => DateRangePage(
+                      firstDate: DateTime(2026, 1, 1),
+                      lastDate: DateTime(2026, 11, 20),
+                      continueBefore: DateTime(2026, 8, 14),
+                    ),
+                  ),
+                ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Continue with older photos (up to 14 Aug 2026)'),
+      findsOneWidget,
+    );
+    await tester.tap(find.textContaining('Continue with older photos'));
+    await tester.pumpAndSettle();
+    expect(choice!.range!.start, DateTime(2026, 1, 1));
+    expect(choice!.range!.end, DateTime(2026, 8, 14));
+  });
+
+  testWidgets('no continue button without a previous scan', (tester) async {
+    await open(tester, (_) {});
+    expect(find.textContaining('Continue with older photos'), findsNothing);
+  });
 }

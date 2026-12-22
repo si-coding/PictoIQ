@@ -106,7 +106,7 @@ class _SharePreviewPageState extends State<SharePreviewPage> {
     final count = _photos.length > max ? max : _photos.length;
     return AppScaffold(
       appBar: AppBar(
-        leading: const AppBackButton(),
+        leading: const AppBackButton(arrowOnly: true),
         leadingWidth: appBackButtonWidth,
         actions: const [AppHomeButton()],
         centerTitle: true,

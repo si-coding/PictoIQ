@@ -392,6 +392,19 @@ class FolderScanResult {
   /// looks at (see `AppLimits.scanMaxPhotos`); the newest are scanned.
   final int imagesOverLimit;
 
+  /// Date of the oldest photo that was scanned, or null when none had a date.
+  /// When some photos were not scanned, this is how far back the scan reached.
+  DateTime? get oldestScannedDate {
+    DateTime? oldest;
+    for (final photo in scannedPhotos) {
+      final date = photo.modifiedDate;
+      if (date != null && (oldest == null || date.isBefore(oldest))) {
+        oldest = date;
+      }
+    }
+    return oldest;
+  }
+
   /// Every photo that was read and analysed, grouped or not, so the user can
   /// check what the scan actually looked at.
   final List<FolderScanPhoto> scannedPhotos;
@@ -1469,9 +1482,11 @@ class FolderDuplicateScanner {
     // A sensitive photo is kept so it can be shown locked, whatever it shows.
     if (sensitive.contains(photo.uri)) return false;
     final faces = photo.features?.faces;
+    // Several faces found are people even when each is small (a crowd, or a
+    // shared photo), so such a photo is not mistaken for a picture of things.
     final faceCount = faces == null
         ? null
-        : (faces.hasProminentFace ? faces.count : 0);
+        : (faces.hasProminentFace || faces.count >= 2 ? faces.count : 0);
     final labels = photo.features?.labels;
     // When people are wanted, a photo whose main person is out of focus is
     // left out: it is a people photo nobody would keep (it is also what the
@@ -1555,6 +1570,7 @@ class FolderDuplicateScanner {
       var sunglasses = 0;
       var largestFace = 0.0;
       double? lookingAwayMax;
+      var lookingAwayCount = 0;
       final size = (width, height);
       for (final face in faces) {
         // A face this close to the border is probably cut off.
@@ -1571,6 +1587,7 @@ class FolderDuplicateScanner {
         final yaw = face.headEulerAngleY;
         if (yaw != null) {
           final turn = yaw.abs();
+          if (turn > faceTurnedAwayDegrees) lookingAwayCount++;
           lookingAwayMax = lookingAwayMax == null
               ? turn
               : math.max(lookingAwayMax, turn);
@@ -1638,8 +1655,7 @@ class FolderDuplicateScanner {
         step: 3,
       );
       final whole = regionHistogram(rgba, width, height, 0, 0, width, height);
-      final personColors = <List<double>>[];
-      for (final face in bySize.take(4)) {
+      List<double>? outfitOf(Face face) {
         final box = face.boundingBox;
         final colors = regionHistogram(
           rgba,
@@ -1650,14 +1666,44 @@ class FolderDuplicateScanner {
           (box.center.dx + box.width * 0.6).round(),
           (box.bottom + box.height * 1.6).round(),
         );
-        if (colors == null) continue;
-        final outfit = whole == null
-            ? colors
-            : distinctiveColors(colors, whole);
+        if (colors == null) return null;
+        return whole == null ? colors : distinctiveColors(colors, whole);
+      }
+
+      final personColors = <List<double>>[];
+      for (final face in bySize.take(4)) {
+        final outfit = outfitOf(face);
         if (outfit != null) personColors.add(outfit);
+      }
+      // The people the photo is about (Best moments): leave out faces far in
+      // the distance and slivers of people cut by the edge.
+      double areaOf(Face face) =>
+          face.boundingBox.width * face.boundingBox.height;
+      bool touchesEdge(Face face) {
+        final box = face.boundingBox;
+        return box.left < size.$1 * 0.01 ||
+            box.top < size.$2 * 0.01 ||
+            box.right > size.$1 - size.$1 * 0.01 ||
+            box.bottom > size.$2 - size.$2 * 0.01;
+      }
+
+      final largestArea = areaOf(bySize.first);
+      final mainFaces = [
+        for (final face in bySize)
+          if (areaOf(face) >= largestArea * mainFaceMinShare &&
+              (!touchesEdge(face) ||
+                  areaOf(face) >= largestArea * mainEdgeFaceShare))
+            face,
+      ];
+      final mainColors = <List<double>>[];
+      for (final face in mainFaces.take(4)) {
+        final outfit = outfitOf(face);
+        if (outfit != null) mainColors.add(outfit);
       }
       return FaceSignals(
         count: faces.length,
+        mainCount: mainFaces.length,
+        mainColors: mainColors.isEmpty ? null : mainColors,
         subjectColors: personColors.isEmpty ? null : personColors.first,
         personColors: personColors.isEmpty ? null : personColors,
         eyesOpenMin: eyesOpenMin,
@@ -1665,6 +1711,7 @@ class FolderDuplicateScanner {
         edgeCutoff: edgeCutoff,
         sunglassesCount: sunglasses,
         lookingAwayMax: lookingAwayMax,
+        lookingAwayCount: lookingAwayCount,
         largestFaceArea: largestFace / (width * height),
         faceSharpness: faceSharpness,
         frameSharpness: frameSharpness,
@@ -1748,6 +1795,9 @@ class FolderDuplicateScanner {
             faceCount: photo.features?.faces?.count,
             subjectColors: photo.features?.faces?.subjectColors,
             personColors: photo.features?.faces?.personColors,
+            largestFaceArea: photo.features?.faces?.largestFaceArea,
+            mainFaceCount: photo.features?.faces?.mainCount,
+            mainPeople: photo.features?.faces?.mainColors,
             isDocument: photo.isDocumentLike,
             documentDetail: photo.documentDetail,
             latitude: photo.latitude,

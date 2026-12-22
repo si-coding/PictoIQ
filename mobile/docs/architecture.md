@@ -121,8 +121,8 @@ Best Moments, Best Shots and Duplicate photos share the same two choices
 (`sharedPhotoSettings` in `features/settings/category_settings.dart`):
 
 - **Which photos to include**: People and Scenery chips that can be switched on
-  together (`ContentFilter.fromChoice`). Both on is the default
-  (`peopleAndScenery`); neither on means every photo. `peopleOnly` and
+  together (`ContentFilter.fromChoice`). People only is the default
+  (`peopleOnly`; both on is `peopleAndScenery`); neither on means every photo. `peopleOnly` and
   `sceneryOnly` use the same on-device labeller; a photo whose main person is
   out of focus is also left out whenever people are wanted.
 - **Documents and screenshots of pages**: unchanged.

@@ -27,6 +27,8 @@ void main() {
     required Stream<double> progress,
     required Future<void> Function(ReelConfiguration) onCreate,
     Future<void> Function()? onCancel,
+    Future<String> Function()? loadDefaultAudio,
+    Future<void> Function(String)? discardAudio,
   }) => MaterialApp(
     home: ReelConfigurationPage(
       photos: photos,
@@ -35,7 +37,8 @@ void main() {
       transitionMillis: 400,
       titleStyle: ReelTitleStyle.clean,
       pickAudio: () async => null,
-      discardAudio: (_) async {},
+      discardAudio: discardAudio ?? (_) async {},
+      loadDefaultAudio: loadDefaultAudio,
       reelProgress: progress,
       onCreate: onCreate,
       onCancel: onCancel ?? () async {},
@@ -182,5 +185,104 @@ void main() {
     );
     expect(lastPhoto, findsOneWidget);
     expect(find.text('Create reel'), findsOneWidget);
+  });
+
+  testWidgets('the reel starts with the happy music, kept after creating', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final progress = StreamController<double>.broadcast();
+    addTearDown(progress.close);
+    final discarded = <String>[];
+    final created = <ReelConfiguration>[];
+    await tester.pumpWidget(
+      page(
+        photos: [photo('file:///photo.jpg')],
+        progress: progress.stream,
+        loadDefaultAudio: () async => '/cache/pictoiq_reel_audio_default_1.m4a',
+        discardAudio: (path) async => discarded.add(path),
+        onCreate: (configuration) async => created.add(configuration),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Change audio · Happy music (default)'),
+      findsOneWidget,
+    );
+
+    await tester.ensureVisible(find.text('Create reel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create reel'));
+    await tester.pumpAndSettle();
+    expect(created.single.audioPath, '/cache/pictoiq_reel_audio_default_1.m4a');
+    // Still there after the reel was made: closing the preview and creating
+    // again uses the same music, and nothing was thrown away.
+    expect(discarded, isEmpty);
+    expect(
+      find.text('Change audio · Happy music (default)'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('removing the audio makes a silent reel, and it can come back', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final progress = StreamController<double>.broadcast();
+    addTearDown(progress.close);
+    final discarded = <String>[];
+    final created = <ReelConfiguration>[];
+    await tester.pumpWidget(
+      page(
+        photos: [photo('file:///photo.jpg')],
+        progress: progress.stream,
+        loadDefaultAudio: () async => '/cache/pictoiq_reel_audio_default_2.m4a',
+        discardAudio: (path) async => discarded.add(path),
+        onCreate: (configuration) async => created.add(configuration),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Remove audio (no sound)'));
+    await tester.tap(find.text('Remove audio (no sound)'));
+    await tester.pumpAndSettle();
+    expect(discarded, ['/cache/pictoiq_reel_audio_default_2.m4a']);
+    expect(find.text('Add audio'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Create reel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create reel'));
+    await tester.pumpAndSettle();
+    expect(created.single.audioPath, isNull);
+
+    await tester.ensureVisible(find.text('Use the happy music'));
+    await tester.tap(find.text('Use the happy music'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Change audio · Happy music (default)'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('says so when the happy music cannot be loaded', (tester) async {
+    final progress = StreamController<double>.broadcast();
+    addTearDown(progress.close);
+    await tester.pumpWidget(
+      page(
+        photos: [photo('file:///photo.jpg')],
+        progress: progress.stream,
+        loadDefaultAudio: () async => throw StateError('asset missing'),
+        onCreate: (_) async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not load the happy music. You can add your own audio.'),
+      findsOneWidget,
+    );
+    expect(find.text('Add audio'), findsOneWidget);
   });
 }

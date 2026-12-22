@@ -139,7 +139,7 @@ class _AlbumContentsPageState extends State<AlbumContentsPage> {
   @override
   Widget build(BuildContext context) => AppScaffold(
     appBar: AppBar(
-      leading: const AppBackButton(),
+      leading: const AppBackButton(arrowOnly: true),
       leadingWidth: appBackButtonWidth,
       actions: const [AppHomeButton()],
       title: Text(widget.album.name),

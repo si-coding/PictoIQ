@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'package:pictoiq_mobile/shared/app_background.dart';
 import 'package:pictoiq_mobile/shared/app_back_button.dart';
@@ -18,11 +20,27 @@ class ScannedFilesPage extends StatefulWidget {
     required this.loadPreview,
     this.groupLabels,
     this.whyNotGrouped,
+    this.whyNotShown,
+    this.closestTo,
+    this.buildReport,
   });
+
+  /// A plain-text account of the scan for a person to copy and send when
+  /// something was not grouped as expected. When null there is no button.
+  final String Function()? buildReport;
+
+  /// The most alike photo for [whyNotGrouped]'s note, shown as a thumbnail
+  /// with its group, so it can be found even when the list is filtered.
+  final FolderScanPhoto? Function(FolderScanPhoto photo)? closestTo;
 
   /// Plain-language reasons a photo is not in any group (main reason first).
   /// When given, photos that are not grouped show an (i) button.
   final List<String> Function(FolderScanPhoto photo)? whyNotGrouped;
+
+  /// For a photo that is in a group but is not one of the photos the result
+  /// shows (for example a moment photo that is too soft to be shown): the
+  /// reason, or null when nothing is hidden. Such photos get an (i) button.
+  final String? Function(FolderScanPhoto photo)? whyNotShown;
 
   final FolderScanResult scan;
 
@@ -141,6 +159,16 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
                       icon: const Icon(Icons.info_outline, size: 18),
                       label: const Text('Why not grouped?'),
                     ),
+                  if (_groupNumber[photo.uri] != null &&
+                      widget.whyNotShown?.call(photo) != null)
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.pop(dialogContext);
+                        _showWhy(photo);
+                      },
+                      icon: const Icon(Icons.info_outline, size: 18),
+                      label: const Text('Why not shown?'),
+                    ),
                   TextButton(
                     onPressed: () => Navigator.pop(dialogContext),
                     child: const Text('Close'),
@@ -154,8 +182,53 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
     );
   }
 
+  String _two(int n) => n.toString().padLeft(2, '0');
+
+  /// "2026-12-08 09:41:07" in the phone's time, for the report and file name.
+  String _stamp(DateTime t) =>
+      '${t.year}-${_two(t.month)}-${_two(t.day)} '
+      '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+
+  /// The report with the time it was made on the first line, so several
+  /// copies of the same scan can be told apart.
+  String _reportText(DateTime now) =>
+      'Scan details made at ${_stamp(now)}\n${widget.buildReport!()}';
+
+  /// Saves the report as a text file in the app's own folder. The snackbar gives the
+  /// full path, so it can be copied off with `adb pull` or a file browser.
+  Future<void> _saveReport() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final folder =
+          await getExternalStorageDirectory() ??
+          await getApplicationDocumentsDirectory();
+      final now = DateTime.now();
+      final name =
+          'pictoiq-scan-details-${now.year}${_two(now.month)}${_two(now.day)}'
+          '-${_two(now.hour)}${_two(now.minute)}${_two(now.second)}.txt';
+      final file = File('${folder.path}/$name');
+      await file.writeAsString(_reportText(now));
+      messenger.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 12),
+          content: Text('Saved to ${file.path}'),
+        ),
+      );
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not save the scan details.')),
+      );
+    }
+  }
+
   void _showWhy(FolderScanPhoto photo) {
-    final reasons = widget.whyNotGrouped?.call(photo) ?? const <String>[];
+    final hidden = _groupNumber[photo.uri] == null
+        ? null
+        : widget.whyNotShown?.call(photo);
+    final reasons = hidden != null
+        ? [hidden]
+        : widget.whyNotGrouped?.call(photo) ?? const <String>[];
+    final closest = widget.closestTo?.call(photo);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -167,8 +240,10 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Why this photo is not grouped',
+              Text(
+                hidden != null
+                    ? 'In ${_groupNumber[photo.uri]}, but not shown'
+                    : 'Why this photo is not grouped',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 4),
@@ -185,6 +260,44 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
                     padding: const EdgeInsets.symmetric(vertical: 3),
                     child: Text(reason, style: const TextStyle(fontSize: 14)),
                   ),
+              if (closest != null) ...[
+                const SizedBox(height: 8),
+                InkWell(
+                  onTap: () => _enlarge(closest),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 72,
+                        height: 72,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: FutureBuilder<Uint8List?>(
+                            future: _preview(closest),
+                            builder: (context, snapshot) {
+                              final bytes = snapshot.data;
+                              return bytes == null
+                                  ? const ColoredBox(
+                                      color: Color(0xFFF0F1EC),
+                                      child: Icon(Icons.image_outlined),
+                                    )
+                                  : Image.memory(bytes, fit: BoxFit.cover);
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _groupNumber[closest.uri] == null
+                              ? 'This is the most alike photo. It is not grouped either. Tap to enlarge.'
+                              : 'This is the most alike photo. It is in ${_groupNumber[closest.uri]}, which is hidden when you view only photos that are not grouped. Tap to enlarge.',
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               const Text(
                 'Nothing is deleted or changed. This only explains what the scan did.',
@@ -284,7 +397,8 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
                     },
                   ),
                 ),
-                if (group == null && widget.whyNotGrouped != null)
+                if ((group == null && widget.whyNotGrouped != null) ||
+                    (group != null && widget.whyNotShown?.call(photo) != null))
                   Positioned(
                     right: 2,
                     bottom: 2,
@@ -356,12 +470,13 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
       'Scanned: ${scan.imagesScanned}',
       'Left out by the date range: ${scan.imagesOutsideDateRange}',
       if (scan.imagesOverLimit > 0)
-        'Not scanned (one scan looks at the newest photos only): ${scan.imagesOverLimit}',
+        'Not scanned (one scan looks at the newest photos only): ${scan.imagesOverLimit}'
+            '${scan.oldestScannedDate == null ? '' : '; the scan reached back to ${_reachDate(scan.oldestScannedDate!)}'}',
       'Skipped (unreadable or unsupported): ${scan.imagesSkipped}',
     ];
     return AppScaffold(
       appBar: AppBar(
-        leading: const AppBackButton(),
+        leading: const AppBackButton(arrowOnly: true),
         leadingWidth: appBackButtonWidth,
         actions: const [AppHomeButton()],
         title: const Text('Scanned files'),
@@ -387,6 +502,17 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
                   children: [
                     for (final line in lines)
                       Text(line, style: const TextStyle(fontSize: 12)),
+                    if (widget.buildReport != null)
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _saveReport,
+                            icon: const Icon(Icons.save_alt_outlined, size: 16),
+                            label: const Text('Save scan details to a file'),
+                          ),
+                        ],
+                      ),
                   ],
                 ),
               ),
@@ -463,4 +589,12 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
       ),
     );
   }
+}
+
+String _reachDate(DateTime date) {
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${date.day} ${months[date.month - 1]} ${date.year}';
 }

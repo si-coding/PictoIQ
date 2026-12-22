@@ -56,7 +56,7 @@ For device profiling, run `flutter run --profile` on a physical Android device a
 
 ## Best shots defaults
 
-Photos to keep from each group: Multiple photos; match level Balanced; Also use time taken: Ignore; Which photos: People and scenery; documents and screenshots: Leave out; faces and eyes when ranking: On; Keep different people apart: On; clothing match: Balanced. Defined in `lib/features/settings/app_settings.dart`. Groups with a single photo are not listed.
+Photos to keep from each group: Multiple photos; match level Balanced; Also use time taken: Ignore; Which photos: People and scenery; documents and screenshots: Leave out; faces and eyes when ranking: On; Keep different people apart: On; clothing match: Balanced. Defined in `lib/features/settings/app_settings.dart`. Groups with a single photo are not listed. The best shot of each group is selected automatically unless "I choose which photos to keep" is on. In Scanned files, the (i) on a photo that is not grouped names the most alike photo and the check that kept them apart; "Copy scan details" copies a one-line-per-photo report to paste into a message.
 
 ## Best-shot ranking and review
 

@@ -217,11 +217,11 @@ class _ClutterPageState extends State<ClutterPage> {
     return AppScaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        // Back goes to the Find screen (onFind), not Home.
-        leading: AppBackButton(
-          enabled: !_deleting,
-          onPressed: widget.onFind,
-        ),
+        // With the search icon at the right (the way back to the Find
+        // screen) the left side is Home; without it, a plain back arrow.
+        leading: widget.onFind != null
+            ? AppHomeButton(enabled: !_deleting)
+            : AppBackButton(enabled: !_deleting, arrowOnly: true),
         leadingWidth: appBackButtonWidth,
         centerTitle: true,
         title: const Text(

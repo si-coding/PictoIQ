@@ -37,7 +37,7 @@ class AppSettings {
     this.showEvents = true,
     this.timeMode = TimeMode.off,
     this.documentMode = DocumentMode.leaveOut,
-    this.contentFilter = ContentFilter.peopleAndScenery,
+    this.contentFilter = ContentFilter.peopleOnly,
     this.momentWindow = MomentWindow.activity,
     this.momentCount = 2,
     this.momentVariety = MomentVariety.balanced,
@@ -66,7 +66,6 @@ class AppSettings {
   /// Whether face and eye detection feed the best-shot ranking. Turning it off
   /// makes scans faster and ranks on sharpness, lighting and resolution only.
   final bool useFaceSignals;
-
   /// When true, similar-photo scans also group photos of the same scene taken
   /// up to ten minutes apart, so a photo session is reviewed as one group.
   final bool groupSessions;

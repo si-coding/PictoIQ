@@ -49,8 +49,8 @@ void main() {
       expect(ContentFilter.everything.includesPeople, isTrue);
     });
 
-    test('new installs look for people and scenery', () {
-      expect(const AppSettings().contentFilter, ContentFilter.peopleAndScenery);
+    test('new installs look for people only', () {
+      expect(const AppSettings().contentFilter, ContentFilter.peopleOnly);
     });
 
     test('isAboutScenery needs a sure scenery label and no clear face', () {
@@ -136,14 +136,14 @@ void main() {
       expect(find.text('Show moments with no people'), findsNothing);
     });
 
-    testWidgets('both chips are lit by default and switch off one at a time', (
+    testWidgets('both chips are lit when both are on and switch off one at a time', (
       tester,
     ) async {
       AppSettings? saved;
       await tester.pumpWidget(
         _body(
           SettingsCategory.duplicates,
-          const AppSettings(),
+          const AppSettings(contentFilter: ContentFilter.peopleAndScenery),
           (s) => saved = s,
         ),
       );
@@ -164,7 +164,7 @@ void main() {
     test('the Best shots summary names the content choice', () {
       expect(
         settingsSummary(SettingsCategory.bestShot, const AppSettings()),
-        contains('People and scenery'),
+        contains('People only'),
       );
     });
 
