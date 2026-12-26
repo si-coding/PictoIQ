@@ -108,9 +108,14 @@ class AppHomeButton extends StatelessWidget {
   final bool enabled;
   final VoidCallback? onPressed;
 
+  /// The icon sits in a slot as wide as the back button's, so it is the same
+  /// distance from the right edge on every screen as the back arrow is from
+  /// the left edge (the results header and the app bars all use it).
   @override
-  Widget build(BuildContext context) => Center(
-    child: IconButton.filled(
+  Widget build(BuildContext context) => SizedBox(
+    width: appBackButtonWidth,
+    child: Center(
+      child: IconButton.filled(
       tooltip: 'Home',
       onPressed: enabled
           ? (onPressed ??
@@ -131,6 +136,7 @@ class AppHomeButton extends StatelessWidget {
         fixedSize: const Size(40, 40),
         padding: EdgeInsets.zero,
       ),
+    ),
     ),
   );
 }

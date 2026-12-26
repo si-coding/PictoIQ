@@ -129,8 +129,9 @@ class _AlbumPickerPageState extends State<AlbumPickerPage> {
   Widget build(BuildContext context) => AppScaffold(
     appBar: AppBar(
       automaticallyImplyLeading: false,
-      leading: const AppBackButton(),
+      leading: const AppBackButton(arrowOnly: true),
       leadingWidth: appBackButtonWidth,
+      actions: const [AppHomeButton()],
       centerTitle: true,
       title: const Text(
         'Choose an album',

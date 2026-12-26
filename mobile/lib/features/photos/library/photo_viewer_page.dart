@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:pictoiq_mobile/shared/zoomable_photo.dart';
 
 /// One photo in [PhotoViewerPage]: a small preview to show at once, and a way
 /// to load a sharper picture.
@@ -196,16 +197,13 @@ class _ViewerPage extends StatefulWidget {
 }
 
 class _ViewerPageState extends State<_ViewerPage> {
-  final TransformationController _transform = TransformationController();
   Uint8List? _shown;
   bool _loading = true;
-  bool _zoomedIn = false;
 
   @override
   void initState() {
     super.initState();
     _shown = widget.photo.preview;
-    _transform.addListener(_onTransform);
     widget.photo.loadLarge().then((bytes) {
       if (!mounted) return;
       setState(() {
@@ -217,20 +215,6 @@ class _ViewerPageState extends State<_ViewerPage> {
     });
   }
 
-  void _onTransform() {
-    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.02;
-    if (zoomed == _zoomedIn) return;
-    setState(() => _zoomedIn = zoomed);
-    widget.onZoomChanged(zoomed);
-  }
-
-  @override
-  void dispose() {
-    _transform.removeListener(_onTransform);
-    _transform.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final shown = _shown;
@@ -238,21 +222,7 @@ class _ViewerPageState extends State<_ViewerPage> {
       fit: StackFit.expand,
       children: [
         if (shown != null)
-          InteractiveViewer(
-            transformationController: _transform,
-            minScale: 1,
-            maxScale: 6,
-            // Panning only while zoomed in, so a swipe turns the page.
-            panEnabled: _zoomedIn,
-            child: Center(
-              child: Image.memory(
-                shown,
-                fit: BoxFit.contain,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.high,
-              ),
-            ),
-          )
+          ZoomablePhoto(bytes: shown, onZoomChanged: widget.onZoomChanged)
         else if (!_loading)
           const Center(
             child: Text(

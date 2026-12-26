@@ -13,9 +13,9 @@ class DateRangeChoice {
   final bool isAll;
 }
 
-/// Picks a from and to date, or "All dates". "Apply" (with a tick) is at the left of the top bar and
-/// the close button at the right. Tap a day to start, tap another to finish;
-/// tap again to start over.
+/// Picks a from and to date, or "All dates". The close button is at the top
+/// left; "All dates" and "Apply" (with a tick) are at the bottom. Tap a day to
+/// start, tap another to finish; tap again to start over.
 class DateRangePage extends StatefulWidget {
   const DateRangePage({
     super.key,
@@ -184,39 +184,71 @@ class _DateRangePageState extends State<DateRangePage> {
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        leadingWidth: 136,
-        leading: Padding(
-          padding: const EdgeInsets.only(left: 12, top: 8, bottom: 8),
-          child: FilledButton.icon(
-            onPressed: ready
-                ? () => Navigator.of(context).pop(
-                    DateRangeChoice.range(
-                      DateTimeRange(start: _start!, end: _end ?? _start!),
-                    ),
-                  )
-                : null,
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              minimumSize: const Size(0, 40),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-            ),
-            icon: const Icon(Icons.check, size: 18),
-            label: const Text('Apply', maxLines: 1, softWrap: false),
-          ),
+        leading: IconButton(
+          icon: const Icon(Icons.close),
+          tooltip: 'Close',
+          onPressed: () => Navigator.of(context).pop(),
         ),
         title: const Text('Select dates'),
         centerTitle: true,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.close),
-            tooltip: 'Close',
-            onPressed: () => Navigator.of(context).pop(),
+      ),
+      // The choices are at the bottom, within thumb reach: older photos (when
+      // offered), all dates, and Apply for the days picked above.
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.continueBefore != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).pop(
+                      DateRangeChoice.range(
+                        DateTimeRange(
+                          start: _day(widget.firstDate),
+                          end: _day(widget.continueBefore!),
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.history, size: 18),
+                    label: Text(
+                      'Continue with older photos (up to ${_label(_day(widget.continueBefore!))})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    Navigator.of(context).pop(const DateRangeChoice.all()),
+                icon: const Icon(Icons.all_inclusive, size: 18),
+                label: Text(
+                  'All dates (newest ${AppLimits.scanMaxPhotos} photos)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: ready
+                    ? () => Navigator.of(context).pop(
+                        DateRangeChoice.range(
+                          DateTimeRange(start: _start!, end: _end ?? _start!),
+                        ),
+                      )
+                    : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  minimumSize: const Size.fromHeight(48),
+                ),
+                icon: const Icon(Icons.check, size: 18),
+                label: const Text('Apply', maxLines: 1, softWrap: false),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
       body: Column(
         children: [
@@ -230,39 +262,6 @@ class _DateRangePageState extends State<DateRangePage> {
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: OutlinedButton.icon(
-              onPressed: () =>
-                  Navigator.of(context).pop(const DateRangeChoice.all()),
-              icon: const Icon(Icons.all_inclusive, size: 18),
-              label: Text(
-                'All dates (newest ${AppLimits.scanMaxPhotos} photos)',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-          if (widget.continueBefore != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).pop(
-                  DateRangeChoice.range(
-                    DateTimeRange(
-                      start: _day(widget.firstDate),
-                      end: _day(widget.continueBefore!),
-                    ),
-                  ),
-                ),
-                icon: const Icon(Icons.history, size: 18),
-                label: Text(
-                  'Continue with older photos (up to ${_label(_day(widget.continueBefore!))})',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
           const Divider(height: 1),
           Expanded(
             child: ListView.builder(

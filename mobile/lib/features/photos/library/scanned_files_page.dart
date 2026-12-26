@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:pictoiq_mobile/shared/zoomable_photo.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'package:pictoiq_mobile/shared/app_background.dart';
@@ -18,6 +19,7 @@ class ScannedFilesPage extends StatefulWidget {
     super.key,
     required this.scan,
     required this.loadPreview,
+    this.loadLarge,
     this.groupLabels,
     this.whyNotGrouped,
     this.whyNotShown,
@@ -51,6 +53,9 @@ class ScannedFilesPage extends StatefulWidget {
   /// Loads a thumbnail for photos that were scanned without keeping one
   /// (exact-duplicate scans keep previews only for duplicates).
   final Future<Uint8List?> Function(String uri) loadPreview;
+
+  /// Loads a sharper picture for the enlarged view; the preview shows first.
+  final Future<Uint8List?> Function(String uri)? loadLarge;
 
   @override
   State<ScannedFilesPage> createState() => _ScannedFilesPageState();
@@ -137,13 +142,13 @@ class _ScannedFilesPageState extends State<ScannedFilesPage> {
                   child: Center(child: Icon(Icons.image_not_supported_outlined)),
                 )
               else
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.sizeOf(dialogContext).height * .6,
-                  ),
-                  child: InteractiveViewer(
-                    maxScale: 4,
-                    child: Image.memory(bytes, fit: BoxFit.contain),
+                SizedBox(
+                  height: MediaQuery.sizeOf(dialogContext).height * .6,
+                  child: ZoomablePhoto(
+                    bytes: bytes,
+                    loadLarge: widget.loadLarge == null
+                        ? null
+                        : () => widget.loadLarge!(photo.uri),
                   ),
                 ),
               Row(

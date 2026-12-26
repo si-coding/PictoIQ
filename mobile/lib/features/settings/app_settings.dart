@@ -45,6 +45,7 @@ class AppSettings {
     this.shotPeople = MatchLevel.balanced,
     this.momentExpression = MomentExpression.balanced,
     this.momentSeparateTypes = true,
+    this.momentSoftPhotos = true,
     this.momentShowScenes = false,
     this.momentPlace = MomentPlace.off,
     this.clutterOff = const {},
@@ -116,6 +117,9 @@ class AppSettings {
   /// Best moments: keep single, couple and group photos in separate moments.
   final bool momentSeparateTypes;
 
+  /// Best moments: accept a photo whose main person is a little soft.
+  final bool momentSoftPhotos;
+
   /// Best moments: also list moments with no people in them (objects,
   /// rooms, screenshots). Off by default: they are mostly clutter.
   final bool momentShowScenes;
@@ -160,6 +164,7 @@ class AppSettings {
     MatchLevel? shotPeople,
     MomentExpression? momentExpression,
     bool? momentSeparateTypes,
+    bool? momentSoftPhotos,
     bool? momentShowScenes,
     MomentPlace? momentPlace,
     Set<ClutterKind>? clutterOff,
@@ -187,6 +192,7 @@ class AppSettings {
     shotPeople: shotPeople ?? this.shotPeople,
     momentExpression: momentExpression ?? this.momentExpression,
     momentSeparateTypes: momentSeparateTypes ?? this.momentSeparateTypes,
+    momentSoftPhotos: momentSoftPhotos ?? this.momentSoftPhotos,
     momentShowScenes: momentShowScenes ?? this.momentShowScenes,
     momentPlace: momentPlace ?? this.momentPlace,
     clutterOff: clutterOff ?? this.clutterOff,
@@ -217,6 +223,7 @@ class AppSettings {
     'shotPeople': shotPeople.name,
     'momentExpression': momentExpression.name,
     'momentSeparateTypes': momentSeparateTypes,
+    'momentSoftPhotos': momentSoftPhotos,
     'momentShowScenes': momentShowScenes,
     'momentPlace': momentPlace.name,
     'clutterOff': [for (final kind in clutterOff) kind.name]..sort(),
@@ -249,6 +256,7 @@ class AppSettings {
     final shotPeople = json['shotPeople'];
     final expression = json['momentExpression'];
     final separateTypes = json['momentSeparateTypes'];
+    final softPhotos = json['momentSoftPhotos'];
     final showScenes = json['momentShowScenes'];
     final place = json['momentPlace'];
     final off = json['clutterOff'];
@@ -320,6 +328,9 @@ class AppSettings {
       momentSeparateTypes: separateTypes is bool
           ? separateTypes
           : defaults.momentSeparateTypes,
+      momentSoftPhotos: softPhotos is bool
+          ? softPhotos
+          : defaults.momentSoftPhotos,
       momentShowScenes: showScenes is bool
           ? showScenes
           : defaults.momentShowScenes,
@@ -378,6 +389,7 @@ class AppSettings {
       other.shotPeople == shotPeople &&
       other.momentExpression == momentExpression &&
       other.momentSeparateTypes == momentSeparateTypes &&
+      other.momentSoftPhotos == momentSoftPhotos &&
       other.momentShowScenes == momentShowScenes &&
       other.momentPlace == momentPlace &&
       other.clutterOff.length == clutterOff.length &&
@@ -408,6 +420,7 @@ class AppSettings {
     shotPeople,
     momentExpression,
     momentSeparateTypes,
+    momentSoftPhotos,
     momentShowScenes,
     momentPlace,
     Object.hashAll([for (final kind in clutterOff) kind.index]..sort()),

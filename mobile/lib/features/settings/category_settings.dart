@@ -259,6 +259,13 @@ List<Widget> momentSettingsChildren(AppSettings s, SettingsChanged change) => [
                 change(s.copyWith(momentExpression: expression)),
             note: s.momentExpression.description,
           ),
+          settingsSwitch(
+            title: 'Include slightly soft photos',
+            subtitle:
+                'A photo whose main person is a little soft can still be a best moment. Photos that are clearly out of focus are always left out.',
+            value: s.momentSoftPhotos,
+            onChanged: (value) => change(s.copyWith(momentSoftPhotos: value)),
+          ),
 ];
 
 List<Widget> bestShotSettingsChildren(AppSettings s, SettingsChanged change) => [

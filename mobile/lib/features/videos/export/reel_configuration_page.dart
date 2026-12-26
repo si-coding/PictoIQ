@@ -623,7 +623,7 @@ class _ReelConfigurationPageState extends State<ReelConfigurationPage> {
                 : FilledButton.icon(
                     onPressed: _photos.isEmpty ? null : _createReel,
                     icon: const Icon(Icons.movie_creation_outlined, size: 20),
-                    label: const Text('Create reel'),
+                    label: const Text('Create reel video'),
                     style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(52),
                       backgroundColor: _green,

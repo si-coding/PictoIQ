@@ -1471,6 +1471,22 @@ String? _splitReason(
     return 'One shows ${a.faceCount} people and the other ${b.faceCount}, '
         'which is too different a number of people for the same group.';
   }
+  // Best moments only (build 70): a group of four or five people is not the
+  // same group as a photo with two or more extra people (4 against 6). The
+  // clothing of tiny faces is too weak a test to tell them apart, and the
+  // crowd rule below only applies when both photos have six or more faces.
+  // The same group photographed tighter still joins above
+  // ([_tighterCropEveryoneMatches]) because the crop check runs first.
+  if (thresholds.partitionSamePeople) {
+    final fewer = math.min(a.faceCount ?? 0, b.faceCount ?? 0);
+    final more = math.max(a.faceCount ?? 0, b.faceCount ?? 0);
+    if (fewer >= 4 && fewer < _crowdFaces && more - fewer >= 2) {
+      if (!_tighterCropEveryoneMatches(a, b, limit)) {
+        return 'One shows ${a.faceCount} people and the other ${b.faceCount}, '
+            'which is too different a group of people for the same moment.';
+      }
+    }
+  }
   // Best moments only: in a crowd (six or more faces in both photos) only a few
   // people's clothing is read and which ones changes from shot to shot, so
   // two crowd photos that are alike in the picture are one moment even

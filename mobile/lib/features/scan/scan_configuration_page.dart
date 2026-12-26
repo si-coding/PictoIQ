@@ -76,7 +76,8 @@ class ScanConfigurationPage extends StatefulWidget {
   State<ScanConfigurationPage> createState() => _ScanConfigurationPageState();
 }
 
-class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
+class _ScanConfigurationPageState extends State<ScanConfigurationPage>
+    with WidgetsBindingObserver {
   late FolderDateRange _dateRange = widget.initialDateRange;
   late DateTimeRange? _customRange = widget.initialCustomRange;
   late FolderSelection? _photoFolder = widget.initialPhotoFolder;
@@ -90,7 +91,23 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refreshGallery();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Coming back from the camera: show the new photo in the preview too.
+  /// (The scan itself always reads the album again when it starts.)
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted && !_scanning) {
+      setState(_refreshGallery);
+    }
   }
 
   void _refreshGallery() {
@@ -179,8 +196,9 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
     child: AppScaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        leading: AppBackButton(enabled: !_scanning),
+        leading: AppBackButton(enabled: !_scanning, arrowOnly: true),
         leadingWidth: appBackButtonWidth,
+        actions: [AppHomeButton(enabled: !_scanning)],
         centerTitle: true,
         title: Text(
           widget.title,
@@ -304,10 +322,7 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          '1. Choose a date range',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-        ),
+        _stepHeading('1. Choose a date range', done: true),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -377,8 +392,10 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
         range == _dateRange || (range == FolderDateRange.custom && allDates);
     if (range == FolderDateRange.custom && allDates) label = 'All dates';
     return Material(
-      color: selected ? _green : const Color(0xFFF0F1EC),
-      borderRadius: BorderRadius.circular(20),
+      color: selected ? _green : Colors.white,
+      shape: StadiumBorder(
+        side: BorderSide(color: _green, width: selected ? 0 : 1.2),
+      ),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: () => _selectDateRange(range),
@@ -429,31 +446,70 @@ class _ScanConfigurationPageState extends State<ScanConfigurationPage> {
   Widget _albumSection() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text(
-        '2. Browse your album or folder',
-        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-      ),
+      _stepHeading('2. Browse your album or folder', done: _hasSelection),
       const SizedBox(height: 10),
-      OutlinedButton.icon(
-        onPressed: _choosingAlbum ? null : _browse,
-        icon: _choosingAlbum
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.photo_library_outlined),
-        label: Text(
-          _choosingAlbum ? 'Opening albums…' : _selectionName,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+      // Until an album is chosen this is the one filled, raised button on the
+      // screen, so the eye goes to it; afterwards it becomes a quiet outline
+      // with a tick.
+      if (_hasSelection)
+        OutlinedButton.icon(
+          onPressed: _choosingAlbum ? null : _browse,
+          icon: const Icon(Icons.check_circle, color: _green),
+          label: Text(
+            _selectionName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(54),
+            alignment: Alignment.centerLeft,
+            foregroundColor: _ink,
+            side: const BorderSide(color: _green),
+          ),
+        )
+      else
+        FilledButton.icon(
+          onPressed: _choosingAlbum ? null : _browse,
+          icon: _choosingAlbum
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.photo_library_outlined),
+          label: Text(
+            _choosingAlbum ? 'Opening albums…' : _selectionName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(54),
+            elevation: 4,
+            shadowColor: _green,
+            backgroundColor: _green,
+            foregroundColor: Colors.white,
+            textStyle: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ),
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size.fromHeight(50),
-          alignment: Alignment.centerLeft,
-          foregroundColor: _ink,
+    ],
+  );
+
+  /// A step title with a green tick at the right once the step is done.
+  Widget _stepHeading(String title, {required bool done}) => Row(
+    children: [
+      Expanded(
+        child: Text(
+          title,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
         ),
       ),
+      if (done) const Icon(Icons.check_circle, size: 20, color: _green),
     ],
   );
 

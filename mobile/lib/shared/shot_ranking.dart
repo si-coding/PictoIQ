@@ -573,6 +573,11 @@ const _peopleCueMin = 0.55;
 /// Face sharpness a best moment's photo must reach. Stricter than the default
 /// of [FaceSignals.isUnclearSubject], because a moment is labelled "best".
 /// Tune these on a real gallery.
+/// Whether Best moments accepts a main person who is a little soft. It follows
+/// the setting "Include slightly soft photos" (on by default) and is set when
+/// the settings load or change. Best shots is not affected.
+bool momentAllowSoftSubject = true;
+
 const momentMinFaceSharpness = 6.0;
 
 /// A face this much softer than the rest of an in-focus picture is not clear
@@ -720,7 +725,12 @@ List<String> momentProblems(ShotFeatures? features) {
       );
     }
   }
-  if (faces.isUnclearSubject(
+  // Build 72: a slightly soft main person no longer rules a photo out of Best
+  // moments (a lone photo of one person, say, from a compressed WhatsApp
+  // image). A photo that is clearly out of focus still does (above), and
+  // the ranking still puts the sharper photo first inside a moment.
+  if (!momentAllowSoftSubject &&
+      faces.isUnclearSubject(
         minSharpness: momentMinFaceSharpness,
         ratio: momentFaceSharpnessRatio,
       ) &&

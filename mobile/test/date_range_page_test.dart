@@ -30,12 +30,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('Apply is at the left and Close at the right', (tester) async {
+  testWidgets('Close is at the top left; Apply and All dates at the bottom', (
+    tester,
+  ) async {
     await open(tester, (_) {});
     final apply = tester.getCenter(find.text('Apply'));
+    final all = tester.getCenter(find.textContaining('All dates'));
     expect(find.byIcon(Icons.check), findsOneWidget);
     final close = tester.getCenter(find.byTooltip('Close'));
-    expect(apply.dx, lessThan(close.dx));
+    expect(close.dx, lessThan(100));
+    expect(close.dy, lessThan(100));
+    expect(all.dy, greaterThan(apply.dy - 100));
+    expect(apply.dy, greaterThan(close.dy + 300));
+    expect(all.dy, lessThan(apply.dy));
   });
 
   testWidgets('picks a from and to date', (tester) async {

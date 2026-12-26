@@ -577,10 +577,11 @@ class ScanCancelled implements Exception {
 }
 
 Future<Uint8List?> _largePreviewInIsolate(Uint8List bytes) => Isolate.run(() {
-  final decoded = decodeAnalysisImage(bytes, edge: 2048);
+  // Sharp enough to zoom into: 3072 pixels on the long side (was 2048).
+  final decoded = decodeAnalysisImage(bytes, edge: 3072);
   return decoded == null
       ? null
-      : encodePreview(decoded, edge: 2048, quality: 90);
+      : encodePreview(decoded, edge: 3072, quality: 92);
 });
 
 /// A photo album from the phone's media library (Camera, Screenshots, ...).
@@ -733,8 +734,8 @@ class FolderDuplicateScanner {
     return [...all, ...albums];
   }
 
-  Future<AssetPathEntity?> _albumPath(String id) async {
-    for (final path in await _albumPaths()) {
+  Future<AssetPathEntity?> _albumPath(String id, {bool refresh = false}) async {
+    for (final path in await _albumPaths(refresh: refresh)) {
       if (path.id == id) return path;
     }
     return null;
@@ -791,7 +792,12 @@ class FolderDuplicateScanner {
   }
 
   Stream<_SourceFile> _listAlbum(String albumUri) async* {
-    final path = await _albumPath(albumUri.substring(albumPrefix.length));
+    // Look the album up again for every scan: the list kept from when the
+    // screen opened would not include a photo taken since (build 66).
+    final path = await _albumPath(
+      albumUri.substring(albumPrefix.length),
+      refresh: true,
+    );
     if (path == null) return;
     final count = await path.assetCountAsync;
     const page = 300;
@@ -827,6 +833,21 @@ class FolderDuplicateScanner {
       return bytes;
     }
     return collectImageBytes(await _saf.readFileStream(uri));
+  }
+
+  /// A JPEG copy (longest side 1024) made by Android's own decoder, for photos
+  /// the built-in decoder cannot open. Null when Android cannot make one.
+  Future<Uint8List?> _androidCopy(String uri) async {
+    try {
+      final asset = await AssetEntity.fromId(uri.substring(mediaPrefix.length));
+      return await asset?.thumbnailDataWithSize(
+        const ThumbnailSize(1024, 1024),
+        quality: 90,
+      );
+    } catch (error) {
+      debugPrint('Android copy failed: ${error.runtimeType}');
+      return null;
+    }
   }
 
   /// Limits for grouping similar photos and rating the confidence of a group.
@@ -1069,15 +1090,40 @@ class FolderDuplicateScanner {
         String? digest;
         _ShotAnalysis? analysis;
         var size = file.length;
+        String? decodeProblem;
         if (bestShotsScan) {
-          final bytes = await _readAll(file.uri);
-          if (file.uri.startsWith(mediaPrefix)) size = bytes.length;
-          analysis = await _analyzeInIsolate(
-            bytes,
-            file.lastModified,
-            file.name,
-            useFaceSignals || contentFilter != ContentFilter.everything,
-          );
+          try {
+            final bytes = await _readAll(file.uri);
+            if (file.uri.startsWith(mediaPrefix)) size = bytes.length;
+            analysis = await _analyzeInIsolate(
+              bytes,
+              file.lastModified,
+              file.name,
+              useFaceSignals || contentFilter != ContentFilter.everything,
+            );
+            if (analysis == null) decodeProblem = 'format not readable';
+          } catch (error) {
+            decodeProblem = error.runtimeType.toString();
+          }
+          // Some phone photos (Samsung camera files in particular) cannot be
+          // opened by the built-in decoder. Android's own decoder can, so ask
+          // it for a 1024-pixel copy and analyse that instead. The copy has
+          // no location, and the camera time comes from the file name.
+          if (analysis == null && file.uri.startsWith(mediaPrefix)) {
+            final copy = await _androidCopy(file.uri);
+            if (copy != null) {
+              try {
+                analysis = await _analyzeInIsolate(
+                  copy,
+                  file.lastModified,
+                  file.name,
+                  useFaceSignals || contentFilter != ContentFilter.everything,
+                );
+              } catch (error) {
+                decodeProblem = error.runtimeType.toString();
+              }
+            }
+          }
         } else if (file.uri.startsWith(mediaPrefix)) {
           final bytes = await _readAll(file.uri);
           size = bytes.length;
@@ -1087,11 +1133,15 @@ class FolderDuplicateScanner {
               .toString();
         }
         if (bestShotsScan && analysis == null) {
-          // Formats the decoder cannot read (HEIC, AVIF, RAW...) have no visual
+          // Formats neither decoder can read (RAW...) have no visual
           // fingerprint. Leave them out so they are never grouped together or
           // offered for deletion.
           imagesSkipped += 1;
-          skippedNames.add(entry.relativePath);
+          skippedNames.add(
+            decodeProblem == null
+                ? entry.relativePath
+                : '${entry.relativePath} ($decodeProblem)',
+          );
           onProgress?.call(imagesScanned + imagesSkipped);
           return;
         }
@@ -1426,28 +1476,55 @@ class FolderDuplicateScanner {
   /// permission: returns null unless photo access was already granted.
   Future<({int photos, int videos, int albums})?> librarySnapshot() async {
     try {
+      // Ask about the same access that was requested (photos only when videos
+      // are off). The default question covers videos and audio too, which a
+      // photo-only app never asked for, so some Android 13 and 14 phones
+      // (seen on Samsung) answered "denied" and Home showed no totals.
       final state = await PhotoManager.getPermissionState(
-        requestOption: const PermissionRequestOption(),
+        requestOption: PermissionRequestOption(
+          androidPermission: AndroidPermission(
+            type: FeatureFlags.current.videoEnabled
+                ? RequestType.common
+                : RequestType.image,
+            mediaLocation: false,
+          ),
+        ),
       );
       if (state != PermissionState.authorized &&
           state != PermissionState.limited) {
         return null;
       }
-      final photos = await PhotoManager.getAssetCount(type: RequestType.image);
-      // A photo-only build has no video permission, so it does not count them.
-      final videos = FeatureFlags.current.videoEnabled
-          ? await PhotoManager.getAssetCount(type: RequestType.video)
-          : 0;
-      final paths = await _albumPaths();
-      return (
-        photos: photos,
-        videos: videos,
-        albums: paths.where((path) => !path.isAll).length,
-      );
     } catch (error) {
-      debugPrint('Library totals unavailable: $error');
+      debugPrint('Library access check failed: $error');
       return null;
     }
+    // Each total is read on its own, so one that fails does not hide the
+    // others.
+    var photos = 0;
+    try {
+      photos = await PhotoManager.getAssetCount(type: RequestType.image);
+    } catch (error) {
+      debugPrint('Photo total unavailable: $error');
+      return null;
+    }
+    var videos = 0;
+    try {
+      // A photo-only build has no video permission, so it does not count them.
+      if (FeatureFlags.current.videoEnabled) {
+        videos = await PhotoManager.getAssetCount(type: RequestType.video);
+      }
+    } catch (error) {
+      debugPrint('Video total unavailable: $error');
+    }
+    var albums = 0;
+    try {
+      final paths = await _albumPaths();
+      albums = paths.where((path) => !path.isAll).length;
+    } catch (error) {
+      debugPrint('Album total unavailable: $error');
+      _albumPathsCache = null;
+    }
+    return (photos: photos, videos: videos, albums: albums);
   }
 
   Future<void> dispose() async {

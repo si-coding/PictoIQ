@@ -50,7 +50,12 @@ import 'package:pictoiq_mobile/features/videos/export/reel_configuration_page.da
 import 'package:pictoiq_mobile/features/videos/export/reel_preview_page.dart';
 import 'package:pictoiq_mobile/features/videos/library/video_album_picker_page.dart';
 import 'package:pictoiq_mobile/shared/shot_ranking.dart'
-    show RankedShot, effectiveEyesOpen, isMeaningfulMoment, momentProblems;
+    show
+        RankedShot,
+        effectiveEyesOpen,
+        isMeaningfulMoment,
+        momentAllowSoftSubject,
+        momentProblems;
 import 'package:pictoiq_mobile/shared/similarity_grouping.dart';
 
 /// Best moments always scan for people (and what is around them), whatever
@@ -420,7 +425,7 @@ class _LibraryPageState extends State<LibraryPage>
 
   List<FolderScanPhoto> _momentPair(FolderDuplicateGroup group) {
     final key =
-        '${group.id}|${group.photos.length}|${_settings.momentCount}|${_settings.momentVariety.name}|${_settings.momentExpression.name}|${_settings.momentPeople.name}';
+        '${group.id}|${group.photos.length}|${_settings.momentCount}|${_settings.momentVariety.name}|${_settings.momentExpression.name}|${_settings.momentPeople.name}|${_settings.momentSoftPhotos}';
     return _momentCache.putIfAbsent(key, () => _chooseMoments(group));
   }
 
@@ -729,11 +734,13 @@ class _LibraryPageState extends State<LibraryPage>
 
   Future<void> _loadSettings() async {
     final settings = await _settingsStore.load();
+    momentAllowSoftSubject = settings.momentSoftPhotos;
     if (mounted) setState(() => _settings = settings);
   }
 
   /// Applies [settings] at once and saves them in the background.
   Future<void> _updateSettings(AppSettings settings) async {
+    momentAllowSoftSubject = settings.momentSoftPhotos;
     setState(() => _settings = settings);
     try {
       await _settingsStore.save(settings);
@@ -3061,7 +3068,7 @@ class _LibraryPageState extends State<LibraryPage>
                   ? 'Creating…'
                   : (_openingShare && _openingFor == 'reel'
                         ? 'Checking…'
-                        : 'Create reel'),
+                        : 'Make a reel'),
               filled: true,
               onTap: canShare ? () => unawaited(_createPhotoReel(scan)) : null,
             ),
@@ -3203,12 +3210,18 @@ class _LibraryPageState extends State<LibraryPage>
           height: kToolbarHeight,
           child: Row(
             children: [
-              // Home at the left (it asks before closing the results); the
-              // search icon at the right is the one way back to the browse
-              // screen.
+              // The search icon at the left is the one way back to the browse
+              // screen; Home is at the right, like on every other screen (it
+              // asks before closing the results).
               SizedBox(
                 width: appBackButtonWidth,
-                child: AppHomeButton(enabled: !_scanningFolder),
+                child: IconButton(
+                  tooltip: 'Find in another folder or range',
+                  onPressed: _scanningFolder
+                      ? null
+                      : () => unawaited(_leaveResults()),
+                  icon: const Icon(Icons.manage_search, size: 26),
+                ),
               ),
               Expanded(
                 child: Text(
@@ -3223,17 +3236,8 @@ class _LibraryPageState extends State<LibraryPage>
                   ),
                 ),
               ),
-              // Same width as the back button, so the title stays centred.
-              SizedBox(
-                width: appBackButtonWidth,
-                child: IconButton(
-                  tooltip: 'Find in another folder or range',
-                  onPressed: _scanningFolder
-                      ? null
-                      : () => unawaited(_leaveResults()),
-                  icon: const Icon(Icons.manage_search, size: 26),
-                ),
-              ),
+              // Same width as the left icon, so the title stays centred.
+              AppHomeButton(enabled: !_scanningFolder),
             ],
           ),
         ),
@@ -4764,6 +4768,7 @@ class _LibraryPageState extends State<LibraryPage>
         builder: (_) => ScannedFilesPage(
           scan: scan,
           loadPreview: _folderScanner.loadPreview,
+          loadLarge: _folderScanner.loadLargePreview,
           buildReport: !bestShots || !FeatureFlags.current.scanDetailsEnabled
               ? null
               : _withReach(scan, _moments

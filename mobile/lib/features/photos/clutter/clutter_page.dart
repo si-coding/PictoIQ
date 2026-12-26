@@ -217,10 +217,14 @@ class _ClutterPageState extends State<ClutterPage> {
     return AppScaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        // With the search icon at the right (the way back to the Find
-        // screen) the left side is Home; without it, a plain back arrow.
+        // With the search icon (the way back to the Find screen) it is at the
+        // left; without it, a plain back arrow. Home is always at the right.
         leading: widget.onFind != null
-            ? AppHomeButton(enabled: !_deleting)
+            ? IconButton(
+                tooltip: 'Find in another folder or range',
+                onPressed: _deleting ? null : widget.onFind,
+                icon: const Icon(Icons.manage_search, size: 26),
+              )
             : AppBackButton(enabled: !_deleting, arrowOnly: true),
         leadingWidth: appBackButtonWidth,
         centerTitle: true,
@@ -234,15 +238,7 @@ class _ClutterPageState extends State<ClutterPage> {
             color: AppColors.ink,
           ),
         ),
-        actions: [
-          if (widget.onFind != null)
-            IconButton(
-              tooltip: 'Find in another folder or range',
-              onPressed: _deleting ? null : widget.onFind,
-              icon: const Icon(Icons.manage_search, size: 26),
-            ),
-          if (widget.onFind == null) const SizedBox(width: 8),
-        ],
+        actions: [AppHomeButton(enabled: !_deleting)],
       ),
       body: Column(
         children: [

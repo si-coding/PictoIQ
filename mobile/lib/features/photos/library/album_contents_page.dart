@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:pictoiq_mobile/shared/zoomable_photo.dart';
 
 import 'package:pictoiq_mobile/shared/app_background.dart';
 import 'package:pictoiq_mobile/shared/app_back_button.dart';
@@ -96,29 +97,16 @@ class _AlbumContentsPageState extends State<AlbumContentsPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(dialogContext).height * .75,
-                ),
+              SizedBox(
+                height: MediaQuery.sizeOf(dialogContext).height * .75,
                 child: FutureBuilder<Uint8List?>(
                   future: future,
                   builder: (context, snapshot) {
                     final bytes = snapshot.data ?? _thumbs[index];
                     if (bytes == null) {
-                      return const SizedBox(
-                        height: 200,
-                        child: Center(child: CircularProgressIndicator()),
-                      );
+                      return const Center(child: CircularProgressIndicator());
                     }
-                    return InteractiveViewer(
-                      maxScale: 5,
-                      child: Image.memory(
-                        bytes,
-                        fit: BoxFit.contain,
-                        cacheWidth: 1600,
-                        gaplessPlayback: true,
-                      ),
-                    );
+                    return ZoomablePhoto(bytes: bytes);
                   },
                 ),
               ),

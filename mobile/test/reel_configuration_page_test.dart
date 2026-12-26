@@ -60,9 +60,9 @@ void main() {
       ),
     );
 
-    await tester.ensureVisible(find.text('Create reel'));
+    await tester.ensureVisible(find.text('Create reel video'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Create reel'));
+    await tester.tap(find.text('Create reel video'));
     await tester.pump();
     expect(find.text('Create your reel'), findsOneWidget);
     expect(find.text('Preparing your reel…'), findsOneWidget);
@@ -139,9 +139,9 @@ void main() {
       ),
     );
 
-    await tester.ensureVisible(find.text('Create reel'));
+    await tester.ensureVisible(find.text('Create reel video'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Create reel'));
+    await tester.tap(find.text('Create reel video'));
     await tester.pump();
     await tester.tap(find.text('Cancel reel'));
     await tester.pumpAndSettle();
@@ -184,7 +184,7 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(lastPhoto, findsOneWidget);
-    expect(find.text('Create reel'), findsOneWidget);
+    expect(find.text('Create reel video'), findsOneWidget);
   });
 
   testWidgets('the reel starts with the happy music, kept after creating', (
@@ -212,9 +212,9 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.ensureVisible(find.text('Create reel'));
+    await tester.ensureVisible(find.text('Create reel video'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Create reel'));
+    await tester.tap(find.text('Create reel video'));
     await tester.pumpAndSettle();
     expect(created.single.audioPath, '/cache/pictoiq_reel_audio_default_1.m4a');
     // Still there after the reel was made: closing the preview and creating
@@ -252,9 +252,9 @@ void main() {
     expect(discarded, ['/cache/pictoiq_reel_audio_default_2.m4a']);
     expect(find.text('Add audio'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Create reel'));
+    await tester.ensureVisible(find.text('Create reel video'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Create reel'));
+    await tester.tap(find.text('Create reel video'));
     await tester.pumpAndSettle();
     expect(created.single.audioPath, isNull);
 
